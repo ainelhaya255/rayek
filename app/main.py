@@ -108,6 +108,19 @@ class WebhookTestRequest(BaseModel):
     payload: dict[str, Any] = Field(default_factory=dict)
 
 
+@app.get("/api/images/{name}")
+async def generated_image(name: str) -> FileResponse:
+    """Serve a generated image from workspace/images/. Filenames carry a
+    random token; only plain image files in that folder are reachable."""
+    if "/" in name or "\\" in name or ".." in name or not name.lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
+        raise HTTPException(status_code=404, detail="الصورة غير موجودة.")
+    target = WORKSPACE_DIR / "images" / name
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="الصورة غير موجودة.")
+    media = "image/png" if name.lower().endswith(".png") else "image/jpeg"
+    return FileResponse(target, media_type=media)
+
+
 # --- Public Health & Auth Check ---
 
 @app.get("/api/health")

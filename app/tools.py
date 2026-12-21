@@ -169,44 +169,128 @@ def send_telegram_message_sync(bot_token: str, chat_id: str, text: str) -> dict[
         return json.loads(resp.read().decode("utf-8", errors="replace"))
 
 
-def _generate_image_sync(prompt: str, width: int = 1024, height: int = 1024) -> dict[str, Any]:
-    """Free image generation via Pollinations (no API key), saved to workspace/images/."""
+def _proxy_opener() -> urllib.request.OpenerDirector:
+    proxies = {}
+    for scheme in ("https", "http"):
+        val = os.environ.get(f"{scheme}_proxy") or os.environ.get(f"{scheme.upper()}_PROXY")
+        if val:
+            proxies[scheme] = val
+    return urllib.request.build_opener(urllib.request.ProxyHandler(proxies)) if proxies else urllib.request.build_opener()
+
+
+def _gemini_image_sync(prompt: str, api_key: str) -> tuple[bytes, str]:
+    """Image generation via the user's saved Gemini key (never logged)."""
+    import base64
+
+    last_err: Exception | None = None
+    for model in ("gemini-2.5-flash-image", "gemini-3.1-flash-lite-image", "gemini-3.1-flash-image"):
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        payload = {
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {"responseModalities": ["IMAGE"]},
+        }
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
+            method="POST",
+        )
+        try:
+            with _proxy_opener().open(req, timeout=120) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", errors="replace")[:300]
+            last_err = ValueError(f"Gemini image HTTP {exc.code}: {body}")
+            continue
+        for cand in data.get("candidates", []):
+            for part in (cand.get("content") or {}).get("parts", []):
+                inline = part.get("inlineData") or part.get("inline_data") or {}
+                if inline.get("data"):
+                    return base64.b64decode(inline["data"]), str(inline.get("mimeType") or "image/png")
+        last_err = ValueError(f"Gemini ({model}) ما رجّعش صورة.")
+    raise last_err or ValueError("Gemini image failed.")
+
+
+def _pollinations_image_sync(prompt: str, width: int, height: int, seed: int) -> tuple[bytes, str]:
+    """Free Pollinations route. The referrer param + Referer header are
+    required — without them the service answers HTTP 402."""
+    url = (
+        "https://image.pollinations.ai/prompt/"
+        + urllib.parse.quote(prompt)
+        + f"?width={width}&height={height}&seed={seed}&nologo=true&model=flux&referrer=rayek"
+    )
+    last_exc: Exception | None = None
+    for attempt_model in ("flux", "turbo", "flux"):
+        attempt_url = url.replace("model=flux", f"model={attempt_model}")
+        req = urllib.request.Request(
+            attempt_url,
+            headers={"User-Agent": "RayekAgent/1.0", "Referer": "https://github.com/ainelhaya255/rayek"},
+        )
+        try:
+            with _proxy_opener().open(req, timeout=120) as resp:
+                data = resp.read(12_000_000)
+                ctype = (resp.headers.get("Content-Type") or "image/jpeg").lower()
+            if len(data) >= 2000 and ctype.startswith("image/"):
+                return data, ctype
+            last_exc = ValueError("Pollinations returned no valid image.")
+        except Exception as exc:  # transient proxy truncation (IncompleteRead) etc.
+            last_exc = exc
+    raise last_exc or ValueError("Pollinations failed.")
+
+
+def _generate_image_sync(prompt: str, width: int = 1024, height: int = 1024, cfg: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Generate an image: Gemini (user's saved key) first, free Pollinations
+    fallback. Saved to workspace/images/ and served via /api/images/<name>."""
     prompt = (prompt or "").strip()
     if not prompt:
         raise ValueError("وصف الصورة فارغ.")
     width = max(256, min(1536, int(width or 1024)))
     height = max(256, min(1536, int(height or 1024)))
     seed = random.randint(1, 999_999)
-    url = (
-        "https://image.pollinations.ai/prompt/"
-        + urllib.parse.quote(prompt)
-        + f"?width={width}&height={height}&seed={seed}&nologo=true"
-    )
-    req = urllib.request.Request(url, headers={"User-Agent": "RayekAgent/1.0"})
-    proxies = {}
-    for scheme in ("https", "http"):
-        val = os.environ.get(f"{scheme}_proxy") or os.environ.get(f"{scheme.upper()}_PROXY")
-        if val:
-            proxies[scheme] = val
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler(proxies)) if proxies else urllib.request.build_opener()
-    with opener.open(req, timeout=120) as resp:
-        data = resp.read(12_000_000)
-        ctype = (resp.headers.get("Content-Type") or "").lower()
-    if len(data) < 2000 or not (ctype.startswith("image/") or data[:3] == b"\xff\xd8\xff" or data[:8].startswith(b"\x89PNG")):
-        raise ValueError("خدمة الصور ما رجّعتش صورة صالحة، جرّب تاني بعد شوية.")
+    cfg = cfg or {}
+    gemini_key = str(
+        (cfg.get("provider_keys") or {}).get("gemini")
+        or (cfg.get("api_key") if cfg.get("provider") == "gemini" else "")
+        or os.environ.get("GEMINI_API_KEY", "")
+    ).strip()
+    errors: list[str] = []
+    data: bytes | None = None
+    ctype = ""
+    source = ""
+    if gemini_key:
+        try:
+            data, ctype = _gemini_image_sync(prompt, gemini_key)
+            source = "gemini"
+        except Exception as exc:  # fall through to the free route
+            errors.append(str(exc)[:300])
+    if not data:
+        try:
+            data, ctype = _pollinations_image_sync(prompt, width, height, seed)
+            source = "pollinations"
+        except urllib.error.HTTPError as exc:
+            errors.append(f"Pollinations HTTP {exc.code}")
+        except Exception as exc:
+            errors.append(str(exc)[:300])
+    if not data or len(data) < 2000 or not (
+        ctype.startswith("image/") or data[:3] == b"\xff\xd8\xff" or data[:8].startswith(b"\x89PNG")
+    ):
+        raise ValueError("خدمة الصور ما رجّعتش صورة صالحة دلوقتي (" + "؛ ".join(errors) + ")، جرّب تاني بعد شوية.")
     ext = "png" if "png" in ctype or data[:8].startswith(b"\x89PNG") else "jpg"
     ensure_dirs()
     out_dir = WORKSPACE_DIR / "images"
     out_dir.mkdir(parents=True, exist_ok=True)
-    name = f"rayek-{datetime.now():%Y%m%d-%H%M%S}-{seed}.{ext}"
+    token = "".join(random.choices("0123456789abcdef", k=16))
+    name = f"rayek-{datetime.now():%Y%m%d-%H%M%S}-{token}.{ext}"
     (out_dir / name).write_bytes(data)
     rel = f"images/{name}"
     return {
         "saved": True,
         "path": rel,
         "bytes": len(data),
-        "url": url,
-        "markdown": f"![صورة من رايق]({url})",
+        "source": source,
+        "url": f"/api/images/{name}",
+        "markdown": f"![صورة من رايق](/api/images/{name})",
+        "instruction": "انسخ سطر markdown زي ما هو في ردك عشان الصورة تظهر في الشات.",
     }
 
 
@@ -363,7 +447,7 @@ class ToolRegistry:
                     ),
                     _fn(
                         "generate_image",
-                        "توليد صورة من وصف نصي (مجاني، بدون مفتاح) وحفظها في workspace/images وعرضها في الشات. استخدمها لما المستخدم يطلب صورة/رسمة.",
+                        "توليد صورة من وصف نصي وحفظها في workspace/images وعرضها في الشات. استخدمها لما المستخدم يطلب صورة/رسمة.",
                         {
                             "prompt": {"type": "string", "description": "وصف مفصل للصورة، يفضّل بالإنجليزية لجودة أحسن"},
                             "width": {"type": "integer", "description": "العرض بالبكسل (افتراضي 1024)"},
@@ -475,6 +559,7 @@ class ToolRegistry:
                     str(arguments.get("prompt", "")),
                     int(arguments.get("width", 1024) or 1024),
                     int(arguments.get("height", 1024) or 1024),
+                    cfg,
                 )
                 return json.dumps(res, ensure_ascii=False)
 

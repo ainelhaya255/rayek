@@ -41,7 +41,7 @@
           return `<div class="code-block"><div class="code-head"><span>${escapeHtml(lang || 'code')}</span><button type="button" class="copy-code-btn" data-copy="${encodeURIComponent(code.trimEnd())}">نسخ</button></div><pre><code>${escaped}</code></pre></div>`;
         }
         let html = escapeHtml(part);
-        html = html.replace(/!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)/g, '<img class="chat-img" src="$2" alt="$1" loading="lazy" />');
+        html = html.replace(/!\[([^\]]*)\]\(((?:https?:\/\/|\/api\/images\/)[^\s)]+)\)/g, '<img class="chat-img" src="$2" alt="$1" loading="lazy" />');
         html = html.replace(/`([^`\n]+)`/g, '<code>$1</code>');
         html = html.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
         const paras = html.split(/\n{2,}/).filter((p) => p.trim());
