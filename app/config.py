@@ -13,8 +13,10 @@ from pathlib import Path
 from typing import Any
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-DATA_DIR = BASE_DIR / "data"
-WORKSPACE_DIR = BASE_DIR / "workspace"
+# Hosted deploys (HF Spaces persistent bucket / Render disk) can point these
+# at a mounted persistent path, e.g. RAYEK_DATA_DIR=/data.
+DATA_DIR = Path(os.environ.get("RAYEK_DATA_DIR", BASE_DIR / "data"))
+WORKSPACE_DIR = Path(os.environ.get("RAYEK_WORKSPACE_DIR", BASE_DIR / "workspace"))
 STATIC_DIR = BASE_DIR / "static"
 SETTINGS_FILE = DATA_DIR / "settings.json"
 ENV_FILE = BASE_DIR / ".env"

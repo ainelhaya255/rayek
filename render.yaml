@@ -1,0 +1,30 @@
+# Rayek on Render (free web service, Docker runtime).
+# Render injects $PORT; the Dockerfile CMD respects it.
+# NOTE: free tier sleeps after ~15 min idle (first open takes ~1 min)
+# and its filesystem is ephemeral — memory/settings reset on redeploy
+# unless a paid persistent disk is attached (mount it and set
+# RAYEK_DATA_DIR / RAYEK_WORKSPACE_DIR to paths on that disk).
+services:
+  - type: web
+    name: rayek
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    envVars:
+      - key: RAYEK_PIN
+        sync: false # set your PIN in the Render dashboard
+      - key: RAYEK_PROVIDER
+        value: groq
+      - key: RAYEK_ALLOW_SHELL
+        value: "false"
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: FACEBOOK_PAGE_ID
+        sync: false
+      - key: FACEBOOK_PAGE_TOKEN
+        sync: false

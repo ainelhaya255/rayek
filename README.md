@@ -1,3 +1,15 @@
+---
+title: Rayek رايق
+emoji: 😎
+colorFrom: green
+colorTo: blue
+sdk: docker
+app_port: 8080
+pinned: false
+license: mit
+short_description: وكيلك الشخصي المفتوح — خلّيك رايق وسيب الباقي عليّا
+---
+
 <p align="center"><img src="assets/rayek-logo.svg" alt="Rayek — رايق" width="520" /></p>
 
 <h1 align="center">Rayek — رايق 💚</h1>
@@ -47,6 +59,10 @@ cp .env.example .env
 # أضف RAYEK_PIN و TELEGRAM_BOT_TOKEN داخل .env عند الحاجة
 docker compose up -d --build
 ```
+
+## النشر على استضافة ثابتة (Render / HuggingFace Spaces)
+الريبو جاهز للنشر كـ Docker: `render.yaml` لـ Render المجاني، وبيانات HF Space في أول الـ README (`sdk: docker`، `app_port: 8080`)، والـ Dockerfile بيحترم `$PORT` وبيشتغل بمستخدم uid 1000.
+الخطوات بالعربي خطوة خطوة في **[DEPLOY-AR.md](DEPLOY-AR.md)**.
 
 ---
 
