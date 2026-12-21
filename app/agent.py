@@ -125,7 +125,12 @@ class RayekAgent:
                 final_reply = "نفّذت عدة خطوات بالأدوات لكن وصلت للحد الأقصى للخطوات. تقدر تكمّل بسؤال تاني."
 
         except ProviderError as exc:
-            error_msg = f"تعذّر الاتصال بالموديل ({cfg['provider']} / {cfg['model']}):\n{exc}"
+            error_msg = (
+                f"تعذّر الاتصال بالموديل ({cfg['provider']} / {cfg['model']}).\n"
+                "خلّيك رايق 😎 جرّب: افتح الإعدادات واختر مزوّدًا مجانيًا (Groq أو Gemini) "
+                "والصق مفتاح API، أو شغّل Ollama محليًا ثم اضغط «اختبار الاتصال».\n"
+                f"التفاصيل: {exc}"
+            )
             saved = self.db.add_message(
                 conv["id"],
                 "assistant",

@@ -1,14 +1,8 @@
 {
-  "name": "Rayek — AI Agent",
-  "short_name": "Rayek",
-  "description": "وكيلك الشخصي المفتوح للمساعدة والبرمجة والأتمتة على الموبايل",
-  "start_url": "/",
-  "display": "standalone",
-  "orientation": "portrait",
-  "background_color": "#0f1211",
-  "theme_color": "#0f1211",
+  "background_color": "#050820",
+  "description": "خلّيك رايق.. وسيب الباقي عليّا — وكيلك الشخصي المفتوح للمساعدة والبرمجة والأتمتة على الموبايل",
   "dir": "rtl",
-  "lang": "ar",
+  "display": "standalone",
   "icons": [
     {
       "src": "/static/icon.svg",
@@ -16,5 +10,11 @@
       "type": "image/svg+xml",
       "purpose": "any maskable"
     }
-  ]
+  ],
+  "lang": "ar",
+  "name": "Rayek — رايق",
+  "orientation": "portrait",
+  "short_name": "Rayek",
+  "start_url": "/",
+  "theme_color": "#050820"
 }
