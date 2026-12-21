@@ -82,9 +82,11 @@ PROVIDER_PRESETS: dict[str, dict[str, Any]] = {
         "label": "Groq (سرعة فائقة)",
         "kind": "cloud",
         "base_url": "https://api.groq.com/openai/v1",
-        "default_model": "llama-3.3-70b-versatile",
+        # llama-3.3-70b-versatile / llama-3.1-8b-instant became Enterprise-only
+        # on Groq (free/developer shutdown 2026-08-16) and 404 on free accounts.
+        "default_model": "openai/gpt-oss-120b",
         "requires_key": True,
-        "notes": "أسرع استجابة لموديلات Llama و Qwen مفتوحة المصدر.",
+        "notes": "سرعة فائقة بموديلات مفتوحة المصدر (GPT-OSS) مع حصة مجانية.",
     },
     "openai": {
         "label": "OpenAI",

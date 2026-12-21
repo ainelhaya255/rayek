@@ -10,6 +10,7 @@ Uses Python stdlib urllib so zero heavy SDKs are needed (ideal for Android Termu
 from __future__ import annotations
 
 import asyncio
+import http.client
 import json
 import os
 import urllib.error
@@ -46,7 +47,7 @@ def _http_json(
         if val:
             proxies[scheme] = val
     opener = urllib.request.build_opener(urllib.request.ProxyHandler(proxies)) if proxies else urllib.request.build_opener()
-    attempts = 2 if method == "GET" else 1
+    attempts = 3 if method == "GET" else 1
     last_exc = None
     for attempt in range(attempts):
         try:
@@ -69,8 +70,8 @@ def _do_request(opener, req, timeout):
         raise ProviderError(f"HTTP {exc.code}: {body}") from exc
     except urllib.error.URLError as exc:
         raise ProviderError(f"تعذّر الاتصال بالمزوّد ({url}): {exc.reason}") from exc
-    except TimeoutError as exc:
-        raise ProviderError(f"انتهت مهلة الاتصال بالمزوّد ({url}).") from exc
+    except (TimeoutError, http.client.IncompleteRead, ConnectionError, OSError) as exc:
+        raise ProviderError(f"انقطع الاتصال بالمزوّد ({url}): {exc}") from exc
     except json.JSONDecodeError as exc:
         raise ProviderError("استجابة غير صالحة (ليست JSON) من المزوّد.") from exc
 
@@ -156,6 +157,38 @@ def _list_models_sync(provider: str, base_url: str, api_key: str) -> list[str]:
         return []
 
 
+# Preferred chat models when the configured one disappears (e.g. Groq retired
+# llama-3.3-70b-versatile from free accounts -> 404 model_not_found).
+_FALLBACK_MODEL_PREFERENCE = [
+    "openai/gpt-oss-120b",
+    "openai/gpt-oss-20b",
+    "qwen/qwen3.6-27b",
+    "qwen/qwen3-32b",
+    "llama-3.3-70b-versatile",
+    "llama-3.1-8b-instant",
+    "gemini-2.5-flash",
+    "gemini-2.0-flash",
+]
+_NON_CHAT_MARKERS = ("whisper", "tts", "orpheus", "guard", "embed", "compound", "prompt-guard", "safeguard", "rerank", "vision-only")
+
+
+def _is_model_not_found(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return "model_not_found" in msg or ("http 404" in msg and "model" in msg) or "does not exist or you do not have access" in msg
+
+
+def pick_fallback_model(available: list[str], current: str = "") -> str:
+    """First suitable chat model from the provider's live /models list."""
+    ids = [m for m in available if m and m != current]
+    for pref in _FALLBACK_MODEL_PREFERENCE:
+        if pref in ids:
+            return pref
+    for m in ids:
+        if not any(marker in m.lower() for marker in _NON_CHAT_MARKERS):
+            return m
+    return ""
+
+
 class LLMClient:
     """Async facade over SettingsManager + OpenAI-compatible HTTP calls."""
 
@@ -174,16 +207,38 @@ class LLMClient:
         model = (override or {}).get("model", cfg["model"])
         temperature = (override or {}).get("temperature", cfg["temperature"])
         api_key = (override or {}).get("api_key") or self.settings.get_active_api_key()
-        return await asyncio.to_thread(
-            _chat_completion_sync,
-            provider,
-            base_url,
-            model,
-            api_key,
-            messages,
-            tools,
-            temperature,
-        )
+        try:
+            return await asyncio.to_thread(
+                _chat_completion_sync,
+                provider,
+                base_url,
+                model,
+                api_key,
+                messages,
+                tools,
+                temperature,
+            )
+        except ProviderError as exc:
+            if not _is_model_not_found(exc):
+                raise
+            # Configured model retired / not on this account: ask the provider
+            # what IS available (saved key, server-side), switch, save, retry once.
+            available = await asyncio.to_thread(_list_models_sync, provider, base_url, api_key)
+            fallback = pick_fallback_model(available, current=model)
+            if not fallback:
+                raise
+            if provider == cfg["provider"]:
+                self.settings.update({"model": fallback})
+            return await asyncio.to_thread(
+                _chat_completion_sync,
+                provider,
+                base_url,
+                fallback,
+                api_key,
+                messages,
+                tools,
+                temperature,
+            )
 
     async def list_models(
         self,
@@ -214,6 +269,18 @@ class LLMClient:
                 _http_json, base_url + "/models", "GET", None, _build_headers(provider, api_key), 20
             )
             items = data.get("data", []) if isinstance(data, dict) else []
+            ids = [str(m["id"]) for m in items if isinstance(m, dict) and m.get("id")]
+            if ids and model not in ids:
+                # Key works but the chosen model isn't on this account
+                # (e.g. Groq llama-3.3-70b-versatile is Enterprise-only now).
+                fallback = pick_fallback_model(ids, current=model)
+                if fallback:
+                    if provider == cfg["provider"]:
+                        self.settings.update({"model": fallback})
+                    return {"ok": True, "provider": provider, "model": fallback, "base_url": base_url,
+                            "reply": f"الموديل {model} مش متاح على حسابك، بدّلت تلقائيًا إلى {fallback}"}
+                return {"ok": False, "provider": provider, "model": model, "base_url": base_url,
+                        "error": f"الموديل {model} مش متاح على حسابك. المتاح: {', '.join(ids[:8])}"}
             return {"ok": True, "provider": provider, "model": model, "base_url": base_url,
                     "reply": f"{len(items)} موديل متاح"}
         except ProviderError as exc:
