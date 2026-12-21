@@ -41,6 +41,7 @@
           return `<div class="code-block"><div class="code-head"><span>${escapeHtml(lang || 'code')}</span><button type="button" class="copy-code-btn" data-copy="${encodeURIComponent(code.trimEnd())}">نسخ</button></div><pre><code>${escaped}</code></pre></div>`;
         }
         let html = escapeHtml(part);
+        html = html.replace(/!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)/g, '<img class="chat-img" src="$2" alt="$1" loading="lazy" />');
         html = html.replace(/`([^`\n]+)`/g, '<code>$1</code>');
         html = html.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
         const paras = html.split(/\n{2,}/).filter((p) => p.trim());
@@ -122,6 +123,9 @@
     $('set-tg-status').textContent = data.telegram_token_set ? `(محفوظ: ${data.telegram_token_masked})` : '(غير مضبوط)';
     $('set-tg-allowed').value = data.telegram_allowed_ids || '';
     $('set-tg-chat-id').value = data.telegram_default_chat_id || '';
+    $('set-fb-page-id').value = data.facebook_page_id || '';
+    $('set-fb-token').value = '';
+    $('set-fb-status').textContent = data.facebook_token_set ? `(محفوظ: ${data.facebook_token_masked})` : '(غير مضبوط)';
     updateTelegramCard(data.telegram_runtime || {});
     renderQuickPresets();
   }
@@ -763,9 +767,11 @@
         allow_web: $('set-allow-web').checked,
         telegram_allowed_ids: $('set-tg-allowed').value.trim(),
         telegram_default_chat_id: $('set-tg-chat-id').value.trim(),
+        facebook_page_id: $('set-fb-page-id').value.trim(),
       };
       if ($('set-api-key').value.trim()) patch.api_key = $('set-api-key').value.trim();
       if ($('set-tg-token').value.trim()) patch.telegram_bot_token = $('set-tg-token').value.trim();
+      if ($('set-fb-token').value.trim()) patch.facebook_page_token = $('set-fb-token').value.trim();
       if ($('set-pin').value.trim()) {
         patch.agent_pin = $('set-pin').value.trim();
         state.pin = patch.agent_pin;

@@ -1018,3 +1018,5 @@ input:focus, select:focus, textarea:focus {
   z-index: 80;
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
 }
+
+.msg-bubble img.chat-img { max-width: 100%; border-radius: 12px; display: block; margin: 6px 0; }

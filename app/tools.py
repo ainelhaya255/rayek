@@ -7,6 +7,8 @@ import asyncio
 import html
 import json
 import operator
+import os
+import random
 import re
 import subprocess
 import urllib.error
@@ -167,6 +169,76 @@ def send_telegram_message_sync(bot_token: str, chat_id: str, text: str) -> dict[
         return json.loads(resp.read().decode("utf-8", errors="replace"))
 
 
+def _generate_image_sync(prompt: str, width: int = 1024, height: int = 1024) -> dict[str, Any]:
+    """Free image generation via Pollinations (no API key), saved to workspace/images/."""
+    prompt = (prompt or "").strip()
+    if not prompt:
+        raise ValueError("وصف الصورة فارغ.")
+    width = max(256, min(1536, int(width or 1024)))
+    height = max(256, min(1536, int(height or 1024)))
+    seed = random.randint(1, 999_999)
+    url = (
+        "https://image.pollinations.ai/prompt/"
+        + urllib.parse.quote(prompt)
+        + f"?width={width}&height={height}&seed={seed}&nologo=true"
+    )
+    req = urllib.request.Request(url, headers={"User-Agent": "RayekAgent/1.0"})
+    proxies = {}
+    for scheme in ("https", "http"):
+        val = os.environ.get(f"{scheme}_proxy") or os.environ.get(f"{scheme.upper()}_PROXY")
+        if val:
+            proxies[scheme] = val
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler(proxies)) if proxies else urllib.request.build_opener()
+    with opener.open(req, timeout=120) as resp:
+        data = resp.read(12_000_000)
+        ctype = (resp.headers.get("Content-Type") or "").lower()
+    if len(data) < 2000 or not (ctype.startswith("image/") or data[:3] == b"\xff\xd8\xff" or data[:8].startswith(b"\x89PNG")):
+        raise ValueError("خدمة الصور ما رجّعتش صورة صالحة، جرّب تاني بعد شوية.")
+    ext = "png" if "png" in ctype or data[:8].startswith(b"\x89PNG") else "jpg"
+    ensure_dirs()
+    out_dir = WORKSPACE_DIR / "images"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    name = f"rayek-{datetime.now():%Y%m%d-%H%M%S}-{seed}.{ext}"
+    (out_dir / name).write_bytes(data)
+    rel = f"images/{name}"
+    return {
+        "saved": True,
+        "path": rel,
+        "bytes": len(data),
+        "url": url,
+        "markdown": f"![صورة من رايق]({url})",
+    }
+
+
+def _facebook_graph_sync(cfg: dict[str, Any], path: str, params: dict[str, Any] | None = None, method: str = "GET") -> dict[str, Any]:
+    """Official Graph API only (Page Access Token entered by the user in
+    settings). No cookies, no login scraping — ever."""
+    page_id = str(cfg.get("facebook_page_id") or "").strip()
+    token = str(cfg.get("facebook_page_token") or "").strip()
+    if not page_id or not token:
+        raise ValueError("فيسبوك مش مضبوط: حط Page ID و Page Access Token في الإعدادات الأول (الشرح في README).")
+    url = "https://graph.facebook.com/v21.0/" + path.lstrip("/")
+    data = None
+    if method == "GET":
+        qs = urllib.parse.urlencode({**(params or {}), "access_token": token})
+        url = f"{url}?{qs}"
+    else:
+        data = urllib.parse.urlencode({**(params or {}), "access_token": token}).encode()
+    req = urllib.request.Request(url, data=data, headers={"User-Agent": "RayekAgent/1.0"}, method=method)
+    proxies = {}
+    for scheme in ("https", "http"):
+        val = os.environ.get(f"{scheme}_proxy") or os.environ.get(f"{scheme.upper()}_PROXY")
+        if val:
+            proxies[scheme] = val
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler(proxies)) if proxies else urllib.request.build_opener()
+    try:
+        with opener.open(req, timeout=30) as resp:
+            return json.loads(resp.read().decode("utf-8", errors="replace"))
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")[:400]
+        raise ValueError(f"Graph API HTTP {exc.code}: {body}") from exc
+
+
 class ToolRegistry:
     """Executes tools and exports OpenAI-compatible function schemas."""
 
@@ -249,6 +321,28 @@ class ToolRegistry:
                 ["name_or_id"],
             ),
             _fn(
+                "facebook_list_posts",
+                "قراءة أحدث منشورات صفحة فيسبوك المضبوطة في الإعدادات (Graph API الرسمي).",
+                {"limit": {"type": "integer", "description": "عدد المنشورات (افتراضي 5)"}},
+            ),
+            _fn(
+                "facebook_read_comments",
+                "قراءة تعليقات منشور على صفحة فيسبوك برقمه (post_id).",
+                {"post_id": {"type": "string", "description": "رقم المنشور"}, "limit": {"type": "integer"}},
+                ["post_id"],
+            ),
+            _fn(
+                "facebook_create_post",
+                "إنشاء منشور على صفحة فيسبوك. الافتراضي مسودة غير منشورة. النشر الفعلي (publish=true) ممنوع إلا لو المستخدم وافق صراحة على النص النهائي في نفس المحادثة وconfirmed=true.",
+                {
+                    "message": {"type": "string", "description": "نص المنشور النهائي"},
+                    "link": {"type": "string", "description": "رابط اختياري"},
+                    "publish": {"type": "boolean", "description": "true للنشر الفعلي، false/فارغ لمسودة"},
+                    "confirmed": {"type": "boolean", "description": "true فقط بعد موافقة المستخدم الصريحة على النص"},
+                },
+                ["message"],
+            ),
+            _fn(
                 "send_telegram_note",
                 "إرسال رسالة أو تنبيه فوري إلى حساب المستخدم على تليجرام (إذا كان مضبوطاً).",
                 {"text": {"type": "string", "description": "نص الرسالة"}},
@@ -266,6 +360,16 @@ class ToolRegistry:
                             "max_results": {"type": "integer", "description": "عدد النتائج (1-8)"},
                         },
                         ["query"],
+                    ),
+                    _fn(
+                        "generate_image",
+                        "توليد صورة من وصف نصي (مجاني، بدون مفتاح) وحفظها في workspace/images وعرضها في الشات. استخدمها لما المستخدم يطلب صورة/رسمة.",
+                        {
+                            "prompt": {"type": "string", "description": "وصف مفصل للصورة، يفضّل بالإنجليزية لجودة أحسن"},
+                            "width": {"type": "integer", "description": "العرض بالبكسل (افتراضي 1024)"},
+                            "height": {"type": "integer", "description": "الارتفاع بالبكسل (افتراضي 1024)"},
+                        },
+                        ["prompt"],
                     ),
                     _fn(
                         "fetch_webpage",
@@ -363,6 +467,17 @@ class ToolRegistry:
                 res = await asyncio.to_thread(_duckduckgo_search_sync, q, n)
                 return json.dumps({"results": res}, ensure_ascii=False)
 
+            if name == "generate_image":
+                if not cfg.get("allow_web", True):
+                    return json.dumps({"error": "الوصول للويب معطّل من الإعدادات."}, ensure_ascii=False)
+                res = await asyncio.to_thread(
+                    _generate_image_sync,
+                    str(arguments.get("prompt", "")),
+                    int(arguments.get("width", 1024) or 1024),
+                    int(arguments.get("height", 1024) or 1024),
+                )
+                return json.dumps(res, ensure_ascii=False)
+
             if name == "fetch_webpage":
                 if not cfg.get("allow_web", True):
                     return json.dumps({"error": "الوصول للويب معطّل من الإعدادات."}, ensure_ascii=False)
@@ -378,6 +493,38 @@ class ToolRegistry:
                 res = await asyncio.to_thread(_http_webhook_sync, wh["url"], wh["method"], payload, wh.get("headers"))
                 self.db.add_notification("تشغيل أتمتة", f"تم تشغيل {wh['name']} (HTTP {res['status']})", source="webhook")
                 return json.dumps({"triggered": True, "webhook": wh["name"], "response": res}, ensure_ascii=False)
+
+            if name == "facebook_list_posts":
+                page_id = str(cfg.get("facebook_page_id") or "").strip()
+                n = max(1, min(25, int(arguments.get("limit", 5) or 5)))
+                res = await asyncio.to_thread(_facebook_graph_sync, cfg, f"{page_id}/posts",
+                                              {"fields": "id,message,created_time,permalink_url", "limit": n})
+                return json.dumps({"posts": res.get("data", [])}, ensure_ascii=False)
+
+            if name == "facebook_read_comments":
+                post_id = str(arguments.get("post_id", "")).strip()
+                n = max(1, min(50, int(arguments.get("limit", 20) or 20)))
+                res = await asyncio.to_thread(_facebook_graph_sync, cfg, f"{post_id}/comments",
+                                              {"fields": "id,message,from,created_time", "limit": n})
+                return json.dumps({"comments": res.get("data", [])}, ensure_ascii=False)
+
+            if name == "facebook_create_post":
+                message = str(arguments.get("message", "")).strip()
+                if not message:
+                    return json.dumps({"error": "نص المنشور فارغ."}, ensure_ascii=False)
+                publish = bool(arguments.get("publish"))
+                if publish and not bool(arguments.get("confirmed")):
+                    return json.dumps({
+                        "needs_confirmation": True,
+                        "draft_preview": message,
+                        "instruction": "اعرض النص على المستخدم واطلب موافقة صريحة، وبعدها نادِ الأداة تاني بـ publish=true و confirmed=true.",
+                    }, ensure_ascii=False)
+                page_id = str(cfg.get("facebook_page_id") or "").strip()
+                params: dict[str, Any] = {"message": message, "published": "true" if publish else "false"}
+                if str(arguments.get("link", "")).strip():
+                    params["link"] = str(arguments["link"]).strip()
+                res = await asyncio.to_thread(_facebook_graph_sync, cfg, f"{page_id}/feed", params, "POST")
+                return json.dumps({"created": True, "published": publish, "id": res.get("id")}, ensure_ascii=False)
 
             if name == "send_telegram_note":
                 token = cfg.get("telegram_bot_token", "")

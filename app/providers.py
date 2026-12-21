@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import http.client
+import time
 import json
 import os
 import urllib.error
@@ -166,23 +167,43 @@ _FALLBACK_MODEL_PREFERENCE = [
     "qwen/qwen3-32b",
     "llama-3.3-70b-versatile",
     "llama-3.1-8b-instant",
+    # Gemini /models ids come prefixed ("models/gemini-2.5-flash"); matching
+    # below is prefix-insensitive. Stable flash first; Gemma is excluded
+    # (free-tier Gemma endpoints 503 under demand, e.g. gemma-4-26b-a4b-it).
+    "gemini-3.1-flash-lite",
+    "gemini-3-flash-preview",
+    "gemini-flash-latest",
     "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
     "gemini-2.0-flash",
+    "gemini-2.0-flash-lite",
+    "gemini-flash-latest",
 ]
-_NON_CHAT_MARKERS = ("whisper", "tts", "orpheus", "guard", "embed", "compound", "prompt-guard", "safeguard", "rerank", "vision-only")
+_NON_CHAT_MARKERS = ("whisper", "tts", "orpheus", "guard", "embed", "compound", "prompt-guard", "safeguard", "rerank", "vision-only", "gemma", "image", "audio", "live", "veo", "imagen", "aqa")
 
 
 def _is_model_not_found(exc: Exception) -> bool:
     msg = str(exc).lower()
-    return "model_not_found" in msg or ("http 404" in msg and "model" in msg) or "does not exist or you do not have access" in msg
+    return "model_not_found" in msg or ("http 404" in msg and "model" in msg) or "does not exist or you do not have access" in msg or "no longer available" in msg
+
+
+def _is_transient(exc: Exception) -> bool:
+    """503/429/high-demand: worth one retry, then a model/provider switch."""
+    msg = str(exc).lower()
+    return any(s in msg for s in ("http 503", "http 429", "http 500", "http 502", "high demand", "unavailable", "overloaded", "resource_exhausted", "rate limit", "rate_limit"))
 
 
 def pick_fallback_model(available: list[str], current: str = "") -> str:
-    """First suitable chat model from the provider's live /models list."""
+    """First suitable chat model from the provider's live /models list.
+
+    Prefix-insensitive: Gemini lists "models/gemini-2.5-flash" while presets
+    say "gemini-2.5-flash" — exact matching used to miss flash entirely and
+    fall through to the first listed model (a Gemma that 503s)."""
     ids = [m for m in available if m and m != current]
     for pref in _FALLBACK_MODEL_PREFERENCE:
-        if pref in ids:
-            return pref
+        for m in ids:
+            if m == pref or m.endswith("/" + pref):
+                return m
     for m in ids:
         if not any(marker in m.lower() for marker in _NON_CHAT_MARKERS):
             return m
@@ -207,38 +228,63 @@ class LLMClient:
         model = (override or {}).get("model", cfg["model"])
         temperature = (override or {}).get("temperature", cfg["temperature"])
         api_key = (override or {}).get("api_key") or self.settings.get_active_api_key()
+
+        async def _call(prov, url, mdl, key):
+            return await asyncio.to_thread(
+                _chat_completion_sync, prov, url, mdl, key, messages, tools, temperature
+            )
+
         try:
-            return await asyncio.to_thread(
-                _chat_completion_sync,
-                provider,
-                base_url,
-                model,
-                api_key,
-                messages,
-                tools,
-                temperature,
-            )
+            return await _call(provider, base_url, model, api_key)
         except ProviderError as exc:
-            if not _is_model_not_found(exc):
+            if not (_is_model_not_found(exc) or _is_transient(exc)):
                 raise
-            # Configured model retired / not on this account: ask the provider
-            # what IS available (saved key, server-side), switch, save, retry once.
+            last_exc = exc
+            # 503/high-demand is often momentary: retry the same model once.
+            if _is_transient(exc):
+                await asyncio.sleep(2)
+                try:
+                    return await _call(provider, base_url, model, api_key)
+                except ProviderError as exc2:
+                    last_exc = exc2
+                    if not (_is_model_not_found(exc2) or _is_transient(exc2)):
+                        raise
+            # Switch to the next preferred model this account actually has
+            # (flash before anything else; Gemma excluded), save, retry.
             available = await asyncio.to_thread(_list_models_sync, provider, base_url, api_key)
-            fallback = pick_fallback_model(available, current=model)
-            if not fallback:
-                raise
-            if provider == cfg["provider"]:
-                self.settings.update({"model": fallback})
-            return await asyncio.to_thread(
-                _chat_completion_sync,
-                provider,
-                base_url,
-                fallback,
-                api_key,
-                messages,
-                tools,
-                temperature,
-            )
+            tried = {model}
+            for _ in range(2):
+                fallback = pick_fallback_model([m for m in available if m not in tried], current=model)
+                if not fallback:
+                    break
+                tried.add(fallback)
+                try:
+                    resp = await _call(provider, base_url, fallback, api_key)
+                    if provider == cfg["provider"]:
+                        self.settings.update({"model": fallback})
+                    resp["_rayek_fallback"] = f"الموديل {model} كان مضغوط/غير متاح، كمّلت تلقائيًا بـ {fallback}."
+                    return resp
+                except ProviderError as exc3:
+                    last_exc = exc3
+                    if not (_is_model_not_found(exc3) or _is_transient(exc3)):
+                        raise
+            # Last resort: the other saved cloud key (Groq <-> Gemini).
+            if not (override or {}).get("provider"):
+                keys = cfg.get("provider_keys") or {}
+                for other in ("groq", "gemini", "openrouter"):
+                    if other == provider or not (keys.get(other) or "").strip():
+                        continue
+                    preset = PROVIDER_PRESETS[other]
+                    try:
+                        resp = await _call(other, preset["base_url"], preset["default_model"], keys[other].strip())
+                        resp["_rayek_fallback"] = (
+                            f"{provider} مضغوط دلوقتي، كمّلت تلقائيًا بـ {other} "
+                            f"({preset['default_model']}) من مفتاحك المحفوظ."
+                        )
+                        return resp
+                    except ProviderError as exc4:
+                        last_exc = exc4
+            raise last_exc
 
     async def list_models(
         self,
@@ -270,9 +316,10 @@ class LLMClient:
             )
             items = data.get("data", []) if isinstance(data, dict) else []
             ids = [str(m["id"]) for m in items if isinstance(m, dict) and m.get("id")]
-            if ids and model not in ids:
-                # Key works but the chosen model isn't on this account
-                # (e.g. Groq llama-3.3-70b-versatile is Enterprise-only now).
+            if ids and (model not in ids or "gemma" in model.lower()):
+                # Key works but the chosen model isn't on this account (Groq
+                # llama-3.3-70b-versatile is Enterprise-only now) or is a Gemma
+                # endpoint that 503s under demand — switch to preferred flash.
                 fallback = pick_fallback_model(ids, current=model)
                 if fallback:
                     if provider == cfg["provider"]:

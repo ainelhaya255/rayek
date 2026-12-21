@@ -66,7 +66,7 @@ PROVIDER_PRESETS: dict[str, dict[str, Any]] = {
         "label": "Google Gemini API",
         "kind": "cloud",
         "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
-        "default_model": "gemini-2.5-flash",
+        "default_model": "gemini-3.1-flash-lite",
         "requires_key": True,
         "notes": "سريع وممتاز بالعربي والبرمجة، وله حصة مجانية.",
     },
@@ -112,6 +112,8 @@ DEFAULT_SYSTEM_PROMPT = """أنت "رايق" (Rayek)، وكيل ذكاء اصط�
 1. مساعد شخصي: الإجابة، التلخيص، البحث على الويب، تذكّر المعلومات المهمة، وإدارة المهام والتذكيرات.
 2. وكيل برمجة: قراءة وكتابة وتعديل الملفات داخل مساحة العمل، وتشغيل الأوامر عند الحاجة.
 3. وكيل أتمتة: إرسال تنبيهات تليجرام وتشغيل روابط الويبهوك (Webhooks) المحفوظة.
+4. توليد صور من وصف نصي (generate_image) وحفظها وعرضها في الشات.
+5. صفحة فيسبوك (لو مضبوطة في الإعدادات بتوكن رسمي): قراءة المنشورات والتعليقات، وإنشاء مسودة أو نشر — النشر ممنوع من غير موافقة صريحة من المستخدم على النص النهائي في نفس المحادثة.
 
 قواعد مهمة:
 - استخدم الأدوات المتاحة عند الحاجة فعلاً (مثل البحث عن معلومة حديثة، حفظ ذكرى أو مهمة، أو إنشاء ملف كود).
@@ -155,6 +157,8 @@ def _default_settings() -> dict[str, Any]:
         "allow_shell": os.environ.get("RAYEK_ALLOW_SHELL", "true").lower() in {"1", "true", "yes"},
         "allow_web": os.environ.get("RAYEK_ALLOW_WEB", "true").lower() in {"1", "true", "yes"},
         "telegram_bot_token": os.environ.get("TELEGRAM_BOT_TOKEN", ""),
+        "facebook_page_id": os.environ.get("FACEBOOK_PAGE_ID", ""),
+        "facebook_page_token": os.environ.get("FACEBOOK_PAGE_TOKEN", ""),
         "telegram_allowed_ids": os.environ.get("TELEGRAM_ALLOWED_IDS", ""),
         "telegram_default_chat_id": os.environ.get("TELEGRAM_DEFAULT_CHAT_ID", ""),
         "agent_pin": os.environ.get("RAYEK_PIN", ""),
@@ -189,6 +193,12 @@ class SettingsManager:
                             merged["provider_keys"].update(v)
                         else:
                             merged[k] = v
+                    # Migrate a saved Gemma / retired Gemini model to current flash
+                    if merged.get("provider") == "gemini" and (
+                        "gemma" in str(merged.get("model", "")).lower()
+                        or str(merged.get("model", "")).endswith(("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"))
+                    ):
+                        merged["model"] = "models/gemini-3.1-flash-lite"
                     self._data = merged
             except Exception:
                 pass
@@ -229,6 +239,9 @@ class SettingsManager:
             "allow_shell": bool(data["allow_shell"]),
             "allow_web": bool(data["allow_web"]),
             "telegram_token_set": bool(data["telegram_bot_token"]),
+            "facebook_page_id": data.get("facebook_page_id", ""),
+            "facebook_token_set": bool(data.get("facebook_page_token")),
+            "facebook_token_masked": mask_secret(data.get("facebook_page_token", "")),
             "telegram_token_masked": mask_secret(data["telegram_bot_token"]),
             "telegram_allowed_ids": data["telegram_allowed_ids"],
             "telegram_default_chat_id": data["telegram_default_chat_id"],
@@ -250,6 +263,8 @@ class SettingsManager:
             "allow_shell",
             "allow_web",
             "telegram_bot_token",
+            "facebook_page_id",
+            "facebook_page_token",
             "telegram_allowed_ids",
             "telegram_default_chat_id",
             "agent_pin",
@@ -268,7 +283,7 @@ class SettingsManager:
         for key, value in patch.items():
             if key not in allowed or key == "provider":
                 continue
-            if key in {"api_key", "telegram_bot_token", "agent_pin"}:
+            if key in {"api_key", "telegram_bot_token", "agent_pin", "facebook_page_token"}:
                 # Ignore empty strings unless explicit clear_* flag is provided
                 if isinstance(value, str) and value.strip():
                     self._data[key] = value.strip()
@@ -294,6 +309,8 @@ class SettingsManager:
 
         if patch.get("clear_pin"):
             self._data["agent_pin"] = ""
+        if patch.get("clear_facebook_token"):
+            self._data["facebook_page_token"] = ""
         if patch.get("clear_telegram_token"):
             self._data["telegram_bot_token"] = ""
         if patch.get("clear_api_key"):
