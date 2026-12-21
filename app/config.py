@@ -157,6 +157,33 @@ def _auto_provider(keys: dict[str, str]) -> str | None:
     return None
 
 
+def _enforce_hosted_provider(data: dict[str, Any]) -> bool:
+    """Hosted deploy (PORT set): local providers (Ollama/llama.cpp/LM Studio
+    on localhost) and keyless cloud providers can never work, so force-switch
+    to a keyed cloud provider (Gemini first, then Groq) whenever one exists.
+    Applies to env defaults AND saved settings. Returns True if changed."""
+    if not os.environ.get("PORT"):
+        return False
+    keys = data.get("provider_keys") or {}
+    # Env keys always count, even if saved settings predate them.
+    for name, value in _env_provider_keys().items():
+        if value and not keys.get(name):
+            keys[name] = value
+    data["provider_keys"] = keys
+    current = data.get("provider", "ollama")
+    preset = PROVIDER_PRESETS.get(current, {})
+    usable = preset.get("kind") == "cloud" and bool(keys.get(current))
+    if usable:
+        return False
+    auto = _auto_provider(keys)
+    if not auto or auto == current:
+        return False
+    data["provider"] = auto
+    data["base_url"] = PROVIDER_PRESETS[auto]["base_url"]
+    data["model"] = PROVIDER_PRESETS[auto]["default_model"]
+    return True
+
+
 def _default_settings() -> dict[str, Any]:
     provider = os.environ.get("RAYEK_PROVIDER", "").strip().lower()
     if provider not in PROVIDER_PRESETS:
@@ -164,7 +191,7 @@ def _default_settings() -> dict[str, Any]:
         # (e.g. only GROQ_API_KEY on Railway -> groq, not local Ollama).
         provider = _auto_provider(_env_provider_keys()) or "ollama"
     preset = PROVIDER_PRESETS[provider]
-    return {
+    data = {
         "agent_name": os.environ.get("RAYEK_NAME", "Rayek"),
         "provider": provider,
         "base_url": os.environ.get("RAYEK_BASE_URL", preset["base_url"]),
@@ -183,6 +210,10 @@ def _default_settings() -> dict[str, Any]:
         "telegram_default_chat_id": os.environ.get("TELEGRAM_DEFAULT_CHAT_ID", ""),
         "agent_pin": os.environ.get("RAYEK_PIN", ""),
     }
+    # Even an explicit RAYEK_PROVIDER=ollama must not strand a hosted
+    # deploy on a local provider when cloud keys are present.
+    _enforce_hosted_provider(data)
+    return data
 
 
 def mask_secret(value: str) -> str:
@@ -221,20 +252,9 @@ class SettingsManager:
                             continue  # keep env value (e.g. RAYEK_PIN)
                         else:
                             merged[k] = v
-                    # Hosted deploy (PORT set): if the saved provider can't
-                    # work here (local Ollama, or a cloud provider with no
-                    # key) but another provider has a key, switch to it.
-                    if os.environ.get("PORT"):
-                        keys = merged.get("provider_keys") or {}
-                        current = merged.get("provider", "ollama")
-                        preset = PROVIDER_PRESETS.get(current, {})
-                        usable = preset.get("kind") == "cloud" and bool(keys.get(current))
-                        if not usable:
-                            auto = _auto_provider(keys)
-                            if auto and auto != current:
-                                merged["provider"] = auto
-                                merged["base_url"] = PROVIDER_PRESETS[auto]["base_url"]
-                                merged["model"] = PROVIDER_PRESETS[auto]["default_model"]
+                    # Hosted deploy: force-switch local/keyless provider to
+                    # a keyed cloud one (also covers saved Ollama picks).
+                    changed = _enforce_hosted_provider(merged)
                     # Migrate a saved Gemma / retired Gemini model to current flash
                     if merged.get("provider") == "gemini" and (
                         "gemma" in str(merged.get("model", "")).lower()
@@ -242,8 +262,16 @@ class SettingsManager:
                     ):
                         merged["model"] = "models/gemini-3.1-flash-lite"
                     self._data = merged
+                    if changed:
+                        self.save()  # persist the forced switch
             except Exception:
                 pass
+        else:
+            # Fresh hosted boot (no settings file yet): defaults already
+            # enforce the switch; persist so it sticks across restarts.
+            changed = _enforce_hosted_provider(self._data)
+            if changed or os.environ.get("PORT"):
+                self.save()
         return self._data
 
     def save(self) -> None:
