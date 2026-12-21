@@ -77,10 +77,12 @@ class RayekAgent:
         try:
             for _ in range(max_steps):
                 resp = await self.llm.chat_completion(messages=messages, tools=tool_schemas)
-                choice = (resp.get("choices") or [{}])[0]
-                msg = choice.get("message") or {}
-                tool_calls = msg.get("tool_calls") or []
-                content = msg.get("content") or ""
+                choices = resp.get("choices") if isinstance(resp, dict) else None
+                choice = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
+                msg = choice.get("message") if isinstance(choice.get("message"), dict) else {}
+                raw_tool_calls = msg.get("tool_calls")
+                tool_calls = [tc for tc in raw_tool_calls if isinstance(tc, dict)] if isinstance(raw_tool_calls, list) else []
+                content = msg.get("content") if isinstance(msg.get("content"), str) else ""
 
                 if not tool_calls:
                     final_reply = content.strip() or "تم التنفيذ."
@@ -124,7 +126,9 @@ class RayekAgent:
             else:
                 final_reply = "نفّذت عدة خطوات بالأدوات لكن وصلت للحد الأقصى للخطوات. تقدر تكمّل بسؤال تاني."
 
-        except ProviderError as exc:
+        except Exception as exc:  # ProviderError + any unexpected provider/tool shape
+            if not isinstance(exc, ProviderError):
+                exc = ProviderError(str(exc) or exc.__class__.__name__)
             error_msg = (
                 f"تعذّر الاتصال بالموديل ({cfg['provider']} / {cfg['model']}).\n"
                 "خلّيك رايق 😎 جرّب: افتح الإعدادات واختر مزوّدًا مجانيًا (Groq أو Gemini) "

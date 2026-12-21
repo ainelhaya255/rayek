@@ -58,8 +58,12 @@
       $('pin-modal').classList.remove('hidden');
       throw new Error('رمز الدخول مطلوب');
     }
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.detail || data.error || `HTTP ${res.status}`);
+    let data = null;
+    try { data = await res.json(); } catch { data = null; }
+    if (!res.ok) throw new Error((data && (data.detail || data.error)) || `HTTP ${res.status}`);
+    if (!data || typeof data !== 'object') {
+      throw new Error('الرد مش واصل من رايق (اللينك ممكن يكون اتجدد). حدّث الصفحة وحاول تاني، أو اطلب اللينك الجديد.');
+    }
     return data;
   }
 
@@ -196,6 +200,8 @@
   }
 
   function appendMessage(msg) {
+    if (!msg || typeof msg !== 'object') msg = { role: 'assistant', content: 'وصل رد غير متوقع من رايق. حدّث الصفحة وحاول تاني.' };
+    msg = { role: msg.role || 'assistant', content: msg.content ?? '', ...msg };
     const box = $('chat-messages');
     const welcome = box.querySelector('.welcome-screen');
     if (welcome) welcome.remove();
@@ -239,7 +245,7 @@
       const data = await api(`/api/conversations/${cid}/messages`);
       const box = $('chat-messages');
       box.innerHTML = '';
-      if (!data.messages.length) return renderWelcome();
+      if (!Array.isArray(data.messages) || !data.messages.length) return renderWelcome();
       data.messages.forEach(appendMessage);
     } catch {
       renderWelcome();
@@ -283,6 +289,9 @@
         }),
       });
       typing.remove();
+      if (!res || !res.message || typeof res.message !== 'object') {
+        throw new Error('الرد مش واصل من رايق (اللينك ممكن يكون اتجدد). حدّث الصفحة وحاول تاني، أو اطلب اللينك الجديد.');
+      }
       state.conversationId = res.conversation_id;
       localStorage.setItem('rayek_conv_id', res.conversation_id);
       appendMessage(res.message);
