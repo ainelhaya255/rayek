@@ -47,6 +47,11 @@ PROVIDER_PRESETS: dict[str, dict[str, Any]] = {
         "default_model": "qwen2.5:7b",
         "requires_key": False,
         "notes": "موديلات مفتوحة المصدر مجانية بدون إنترنت (تحتاج Ollama شغال).",
+        "recommended_models": [
+            {"model": "qwen2.5:3b", "best_for": "⭐ الأنسب للموبايل وTermux — خفيف وسريع من غير إنترنت"},
+            {"model": "qwen2.5:7b", "best_for": "أقوى وأذكى، محتاج لابتوب أو موبايل قوي"},
+            {"model": "llama3.2:3b", "best_for": "خفيف جدًا للردود السريعة البسيطة"},
+        ],
     },
     "llamacpp": {
         "label": "llama.cpp Server (محلي)",
@@ -71,14 +76,24 @@ PROVIDER_PRESETS: dict[str, dict[str, Any]] = {
         "default_model": "gemini-3.1-flash-lite",
         "requires_key": True,
         "notes": "سريع وممتاز بالعربي والبرمجة، وله حصة مجانية.",
+        "recommended_models": [
+            {"model": "gemini-3.1-flash-lite", "best_for": "⭐ الأنسب ليك — أفضل عربي وعامية مصرية، سريع وحصة مجانية"},
+            {"model": "models/gemini-3-flash-preview", "best_for": "أقوى للمهام الطويلة والبرمجة والتخطيط"},
+        ],
     },
     "openrouter": {
         "label": "OpenRouter (موديلات متعددة)",
         "kind": "cloud",
         "base_url": "https://openrouter.ai/api/v1",
-        "default_model": "meta-llama/llama-3.3-70b-instruct:free",
+        # free router; the :free model list rotates
+        "default_model": "openrouter/free",
         "requires_key": True,
         "notes": "وصول لعشرات الموديلات المجانية والمدفوعة بمفتاح واحد.",
+        "recommended_models": [
+            {"model": "openrouter/free", "best_for": "⭐ بيختار تلقائيًا من الموديلات المجانية المتاحة — الأسهل"},
+            {"model": "google/gemma-4-31b-it:free", "best_for": "مجاني، كويس في العربي والصور"},
+            {"model": "nvidia/nemotron-3-ultra-550b-a55b:free", "best_for": "مجاني ضخم للمهام التقيلة والبرمجة (القائمة بتتغير، دوس جلب للتأكد)"},
+        ],
     },
     "groq": {
         "label": "Groq (سرعة فائقة)",
@@ -89,6 +104,10 @@ PROVIDER_PRESETS: dict[str, dict[str, Any]] = {
         "default_model": "openai/gpt-oss-120b",
         "requires_key": True,
         "notes": "سرعة فائقة بموديلات مفتوحة المصدر (GPT-OSS) مع حصة مجانية.",
+        "recommended_models": [
+            {"model": "openai/gpt-oss-120b", "best_for": "⭐ قوي وسريع جدًا — الأنسب للشغل اليومي والبرمجة والأدوات"},
+            {"model": "openai/gpt-oss-20b", "best_for": "أسرع للردود القصيرة والأسئلة السريعة"},
+        ],
     },
     "openai": {
         "label": "OpenAI",
@@ -97,6 +116,9 @@ PROVIDER_PRESETS: dict[str, dict[str, Any]] = {
         "default_model": "gpt-4o-mini",
         "requires_key": True,
         "notes": "متوافق مع نماذج GPT القياسية.",
+        "recommended_models": [
+            {"model": "gpt-4o-mini", "best_for": "متوازن ورخيص لو معاك مفتاح OpenAI"},
+        ],
     },
     "custom": {
         "label": "مزوّد مخصص (OpenAI-compatible)",

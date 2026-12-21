@@ -1,4 +1,4 @@
-const CACHE_NAME = 'rayek-shell-v6';
+const CACHE_NAME = 'rayek-shell-v7';
 const SHELL = ['/', '/static/styles.css', '/static/app.js', '/static/icon.svg', '/static/icon-192.png', '/static/icon-512.png', '/static/icon-maskable-512.png', '/manifest.json'];
 
 self.addEventListener('install', (event) => {

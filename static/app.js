@@ -127,7 +127,28 @@
     $('set-fb-token').value = '';
     $('set-fb-status').textContent = data.facebook_token_set ? `(محفوظ: ${data.facebook_token_masked})` : '(غير مضبوط)';
     updateTelegramCard(data.telegram_runtime || {});
+    renderRecommended(data.provider);
     renderQuickPresets();
+  }
+
+
+  function renderRecommended(providerKey) {
+    const box = $('recommended-models');
+    if (!box) return;
+    const recs = (state.presets[providerKey] || {}).recommended_models || [];
+    if (!recs.length) { box.innerHTML = ''; return; }
+    box.innerHTML = '<p class="muted small-text">الموديلات المناسبة ليك — دوس على واحد عشان تختاره:</p>' +
+      recs.map((r) => `
+        <button type="button" class="rec-model" data-model="${escapeHtml(r.model)}">
+          <strong dir="ltr">${escapeHtml(r.model)}</strong>
+          <span>${escapeHtml(r.best_for)}</span>
+        </button>`).join('');
+    box.querySelectorAll('[data-model]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        $('set-model').value = btn.dataset.model;
+        toast(`تم اختيار ${btn.dataset.model} — دوس حفظ الإعدادات`);
+      });
+    });
   }
 
   function renderQuickPresets() {
@@ -142,7 +163,14 @@
             <span>${escapeHtml(p.default_model || 'مخصص')}</span>
           </div>
           <span class="pill ${p.kind === 'local' ? 'ok' : 'warn'}">${p.kind === 'local' ? 'محلي' : 'API'}</span>
-        </button>`
+        </button>` +
+        ((p.recommended_models || []).map((r) => `
+        <button type="button" class="preset-item rec-item ${key === cur && state.settings?.model === r.model ? 'active' : ''}" data-preset="${key}" data-model="${escapeHtml(r.model)}">
+          <div>
+            <strong dir="ltr">${escapeHtml(r.model)}</strong>
+            <span>${escapeHtml(r.best_for)}</span>
+          </div>
+        </button>`).join(''))
       )
       .join('');
     box.querySelectorAll('[data-preset]').forEach((btn) => {
@@ -152,7 +180,7 @@
         try {
           const updated = await api('/api/settings', {
             method: 'PUT',
-            body: JSON.stringify({ provider: key, base_url: p.base_url, model: p.default_model }),
+            body: JSON.stringify({ provider: key, base_url: p.base_url, model: btn.dataset.model || p.default_model }),
           });
           state.settings = updated;
           updateHeaderFromSettings();
@@ -723,6 +751,7 @@
       $('set-provider-notes').textContent = p.notes || '';
       if (p.base_url !== undefined) $('set-base-url').value = p.base_url;
       if (p.default_model) $('set-model').value = p.default_model;
+      renderRecommended(e.target.value);
     });
     $('btn-fetch-models').addEventListener('click', async () => {
       try {

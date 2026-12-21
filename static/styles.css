@@ -1020,3 +1020,14 @@ input:focus, select:focus, textarea:focus {
 }
 
 .msg-bubble img.chat-img { max-width: 100%; border-radius: 12px; display: block; margin: 6px 0; }
+
+/* Recommended models */
+.recommended-models { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
+.rec-model {
+  display: flex; flex-direction: column; gap: 2px; text-align: right;
+  padding: 9px 12px; border-radius: var(--radius-sm);
+  border: 1px solid var(--line); background: var(--bg-input); cursor: pointer;
+}
+.rec-model strong { font-size: 13px; }
+.rec-model span { font-size: 11.5px; color: var(--muted, #9aa); }
+.preset-item.rec-item { margin-inline-start: 14px; padding: 8px 12px; }
