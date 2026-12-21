@@ -5,10 +5,28 @@
   "display": "standalone",
   "icons": [
     {
+      "src": "/static/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/static/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/static/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
       "src": "/static/icon.svg",
       "sizes": "any",
       "type": "image/svg+xml",
-      "purpose": "any maskable"
+      "purpose": "any"
     }
   ],
   "lang": "ar",
@@ -16,5 +34,7 @@
   "orientation": "portrait",
   "short_name": "Rayek",
   "start_url": "/",
-  "theme_color": "#050820"
+  "theme_color": "#050820",
+  "id": "/",
+  "scope": "/"
 }
