@@ -136,10 +136,33 @@ def ensure_dirs() -> None:
     WORKSPACE_DIR.mkdir(parents=True, exist_ok=True)
 
 
+def _env_provider_keys() -> dict[str, str]:
+    return {
+        "gemini": os.environ.get("GEMINI_API_KEY", "").strip(),
+        "openrouter": os.environ.get("OPENROUTER_API_KEY", "").strip(),
+        "groq": os.environ.get("GROQ_API_KEY", "").strip(),
+        "openai": os.environ.get("OPENAI_API_KEY", "").strip(),
+    }
+
+
+# Preference when auto-picking from whichever keys are present (Gemini first:
+# strongest Arabic; Groq is the fast fallback).
+AUTO_PROVIDER_ORDER = ("gemini", "groq", "openrouter", "openai")
+
+
+def _auto_provider(keys: dict[str, str]) -> str | None:
+    for name in AUTO_PROVIDER_ORDER:
+        if keys.get(name):
+            return name
+    return None
+
+
 def _default_settings() -> dict[str, Any]:
-    provider = os.environ.get("RAYEK_PROVIDER", "ollama").strip().lower()
+    provider = os.environ.get("RAYEK_PROVIDER", "").strip().lower()
     if provider not in PROVIDER_PRESETS:
-        provider = "ollama"
+        # No explicit provider: pick from the API keys actually present
+        # (e.g. only GROQ_API_KEY on Railway -> groq, not local Ollama).
+        provider = _auto_provider(_env_provider_keys()) or "ollama"
     preset = PROVIDER_PRESETS[provider]
     return {
         "agent_name": os.environ.get("RAYEK_NAME", "Rayek"),
@@ -147,12 +170,7 @@ def _default_settings() -> dict[str, Any]:
         "base_url": os.environ.get("RAYEK_BASE_URL", preset["base_url"]),
         "model": os.environ.get("RAYEK_MODEL", preset["default_model"]),
         "api_key": os.environ.get("RAYEK_API_KEY", ""),
-        "provider_keys": {
-            "gemini": os.environ.get("GEMINI_API_KEY", ""),
-            "openrouter": os.environ.get("OPENROUTER_API_KEY", ""),
-            "groq": os.environ.get("GROQ_API_KEY", ""),
-            "openai": os.environ.get("OPENAI_API_KEY", ""),
-        },
+        "provider_keys": _env_provider_keys(),
         "temperature": float(os.environ.get("RAYEK_TEMPERATURE", "0.4")),
         "max_steps": int(os.environ.get("RAYEK_MAX_STEPS", "6")),
         "system_prompt": DEFAULT_SYSTEM_PROMPT,
@@ -192,9 +210,31 @@ class SettingsManager:
                     merged = _default_settings()
                     for k, v in saved.items():
                         if k == "provider_keys" and isinstance(v, dict):
-                            merged["provider_keys"].update(v)
+                            # Empty saved keys must not wipe env-provided keys
+                            # (Railway variables added after first boot).
+                            for pk, pv in v.items():
+                                if isinstance(pv, str) and pv.strip():
+                                    merged["provider_keys"][pk] = pv.strip()
+                        elif k in {"api_key", "agent_pin", "telegram_bot_token", "facebook_page_token"} and not (
+                            isinstance(v, str) and v.strip()
+                        ):
+                            continue  # keep env value (e.g. RAYEK_PIN)
                         else:
                             merged[k] = v
+                    # Hosted deploy (PORT set): if the saved provider can't
+                    # work here (local Ollama, or a cloud provider with no
+                    # key) but another provider has a key, switch to it.
+                    if os.environ.get("PORT"):
+                        keys = merged.get("provider_keys") or {}
+                        current = merged.get("provider", "ollama")
+                        preset = PROVIDER_PRESETS.get(current, {})
+                        usable = preset.get("kind") == "cloud" and bool(keys.get(current))
+                        if not usable:
+                            auto = _auto_provider(keys)
+                            if auto and auto != current:
+                                merged["provider"] = auto
+                                merged["base_url"] = PROVIDER_PRESETS[auto]["base_url"]
+                                merged["model"] = PROVIDER_PRESETS[auto]["default_model"]
                     # Migrate a saved Gemma / retired Gemini model to current flash
                     if merged.get("provider") == "gemini" and (
                         "gemma" in str(merged.get("model", "")).lower()

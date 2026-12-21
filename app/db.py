@@ -14,6 +14,21 @@ from .config import DATA_DIR, ensure_dirs
 
 DB_PATH = DATA_DIR / "rayek.db"
 
+# Default profile knowledge seeded on startup (idempotent: exact-content
+# check, never overwrites or deletes user-saved memories). This keeps answers
+# grounded in Mostafa's real context instead of generic, even on a fresh
+# hosted deploy where the disk (and thus memories) resets.
+SEED_MEMORIES: list[tuple[str, str]] = [
+    ("profile", "المستخدم اسمه مصطفى الحامولي (لقبه درش) — الاسم بيتكتب «الحامولي» مش «الهامولي». هو المدير الإداري لمستشفى عين الحياة التخصصي في السويس، وبيتكلم بالعامية المصرية وعايز الرد دايمًا بالعامية المصرية، مباشر ومن غير لف ودوران."),
+    ("profile", "أسلوب شغل مصطفى: أولوية أو اتنين في المرة، وبيحب المسودات الجاهزة للإرسال على طول (منشورات/رسائل واتساب) بدل الشرح الطويل. أي نشر على فيسبوك أو إرسال لحد ممنوع إلا بعد ما يشوف النص النهائي ويوافق عليه صراحة."),
+    ("hospital", "مستشفى عين الحياة التخصصي في السويس: مصطفى مديرها الإداري. العنوان: 5 شارع الفردوس الغريب – بجوار حي السويس. تليفونات الحجز: 01098091270 – 01273256444 – 01062999730 – 0623195552. هوية المستشفى البصرية: أزرق وأبيض ولبني."),
+    ("hospital", "مصطفى بيدير صفحات فيسبوك: «مستشفى عين الحياة التخصصي» و«دوايا للصيدليات» و«لمسة». محتوى صفحة المستشفى الأساسي جداول العيادات اليومية ومنشورات تعريف بالأطباء، والتركيز على المحتوى والانتشار؛ الرد على التعليقات مسؤولية فريقه."),
+    ("dawaya", "«دوايا للصيدليات» منتج مصطفى: برنامج/تطبيق تذكير بمواعيد الأدوية لمرضى الصيدلية (تذكير بالجرعات وتسجيل «خدتها»، أدوية مزمنة وكورسات، قياس ضغط وسكر، تقرير للدكتور، أفراد العيلة، وضع رمضان، وطلب واتساب من الصيدلية)، البيانات مشفرة على موبايل المريض ومن غير تسجيل دخول."),
+    ("dawaya", "نقطة بيع دوايا الأساسية (white-label): البرنامج بيبقى باسم ولوجو الصيدلية نفسها ومربوط برقم واتساب الدليفري الخاص بيها، مع بوستر QR وفيديو حالة واتساب. النسخة التجريبية: https://dawaya-pharmacies.pages.dev/demo/ وتطبيق المريض: https://dawaya-pharmacies.pages.dev/app/ ورقم واتساب دوايا: 01588889741."),
+    ("dawaya", "أسعار دوايا: فرع واحد 6,000 جنيه، فرعين 7,500 جنيه، والبرنامج + قسم المنتجات (عطور وكريمات ومكياج ومستلزمات أطفال، العميل يتصفح ويطلب واتساب) 10,000 جنيه إجمالًا. الإعداد خلال 48 ساعة وفيه تجربة 48 ساعة. قاعدة مهمة: أول رسالة تواصل مع أي صيدلية من غير سعر خالص، السعر يتقال بس لو سألوا."),
+    ("dawaya", "منشورات صفحة دوايا للصيدليات هدفها جذب صيدليات تشترك في البرنامج (مش بيع أدوية للجمهور): ركّز على إن المريض ما ينساش جرعته، والصيدلية تفضل على تواصل مع مريضها باسمها ولوجها، وحط لينك النسخة التجريبية، ومن غير سعر في المنشور."),
+]
+
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -27,6 +42,24 @@ class Database:
         self.path = path
         self._lock = threading.RLock()
         self._init_schema()
+        self.seed_profile_memories()
+
+    def seed_profile_memories(self) -> int:
+        """Insert default profile memories once; never touch user memories."""
+        added = 0
+        now = utc_now()
+        with self._lock, self._connect() as conn:
+            existing = {
+                row[0] for row in conn.execute("SELECT content FROM memories").fetchall()
+            }
+            for category, content in SEED_MEMORIES:
+                if content not in existing:
+                    conn.execute(
+                        "INSERT INTO memories (category, content, created_at) VALUES (?, ?, ?)",
+                        (category, content, now),
+                    )
+                    added += 1
+        return added
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.path), timeout=15)
