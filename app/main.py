@@ -148,9 +148,18 @@ async def update_settings(patch: dict[str, Any]) -> dict[str, Any]:
     return updated
 
 
+class ProviderTestRequest(BaseModel):
+    provider: str | None = None
+    base_url: str | None = None
+    model: str | None = None
+    api_key: str | None = None
+
+
 @app.post("/api/providers/test", dependencies=[Depends(verify_pin)])
-async def test_provider() -> dict[str, Any]:
-    return await llm.test_connection()
+async def test_provider(req: ProviderTestRequest | None = None) -> dict[str, Any]:
+    # Test current form values (before saving); blank key falls back to saved key
+    override = req.model_dump(exclude_none=True) if req else None
+    return await llm.test_connection(override=override)
 
 
 @app.get("/api/providers/models", dependencies=[Depends(verify_pin)])

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import urllib.error
 import urllib.request
 from typing import Any
@@ -38,8 +39,29 @@ def _http_json(
         req_headers.update(headers)
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
+    # Explicit proxy from env (systemd services / Termux may not inherit shell env)
+    proxies = {}
+    for scheme in ("https", "http"):
+        val = os.environ.get(f"{scheme}_proxy") or os.environ.get(f"{scheme.upper()}_PROXY")
+        if val:
+            proxies[scheme] = val
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler(proxies)) if proxies else urllib.request.build_opener()
+    attempts = 2 if method == "GET" else 1
+    last_exc = None
+    for attempt in range(attempts):
+        try:
+            return _do_request(opener, req, timeout)
+        except ProviderError as exc:
+            last_exc = exc
+            if attempt + 1 >= attempts or "HTTP " in str(exc):
+                raise
+    raise last_exc  # pragma: no cover
+
+
+def _do_request(opener, req, timeout):
+    url = req.full_url
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with opener.open(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
             return json.loads(raw) if raw.strip() else {}
     except urllib.error.HTTPError as exc:
@@ -151,7 +173,7 @@ class LLMClient:
         base_url = (override or {}).get("base_url", cfg["base_url"])
         model = (override or {}).get("model", cfg["model"])
         temperature = (override or {}).get("temperature", cfg["temperature"])
-        api_key = (override or {}).get("api_key", self.settings.get_active_api_key())
+        api_key = (override or {}).get("api_key") or self.settings.get_active_api_key()
         return await asyncio.to_thread(
             _chat_completion_sync,
             provider,
@@ -175,30 +197,37 @@ class LLMClient:
         k = api_key if api_key else (cfg.get("provider_keys", {}).get(p) or (cfg.get("api_key", "") if p == cfg["provider"] else ""))
         return await asyncio.to_thread(_list_models_sync, p, u, k)
 
-    async def test_connection(self) -> dict[str, Any]:
+    async def test_connection(self, override: dict[str, Any] | None = None) -> dict[str, Any]:
         cfg = self.settings.get_all()
-        provider = cfg["provider"]
-        model = cfg["model"]
-        base_url = cfg["base_url"]
+        ov = override or {}
+        provider = ov.get("provider") or cfg["provider"]
+        model = ov.get("model") or cfg["model"]
+        base_url = (ov.get("base_url") or cfg["base_url"] or "").rstrip("/")
+        api_key = (ov.get("api_key") or "").strip() or cfg.get("provider_keys", {}).get(provider) or (cfg.get("api_key", "") if provider == cfg["provider"] else "")
+        preset = PROVIDER_PRESETS.get(provider, {})
+        if preset.get("requires_key") and not api_key:
+            return {"ok": False, "provider": provider, "model": model, "base_url": base_url,
+                    "error": f"المزوّد '{preset.get('label', provider)}' يحتاج مفتاح API. حطه في خانة المفتاح ودوس اختبار الاتصال."}
+        # Fast validation via /models (validates key + reachability without a full completion)
+        try:
+            data = await asyncio.to_thread(
+                _http_json, base_url + "/models", "GET", None, _build_headers(provider, api_key), 20
+            )
+            items = data.get("data", []) if isinstance(data, dict) else []
+            return {"ok": True, "provider": provider, "model": model, "base_url": base_url,
+                    "reply": f"{len(items)} موديل متاح"}
+        except ProviderError as exc:
+            # Some local servers lack /models; fall back to a tiny completion for ollama/custom
+            if provider not in ("ollama", "custom", "llamacpp", "lmstudio"):
+                return {"ok": False, "provider": provider, "model": model, "base_url": base_url, "error": str(exc)}
         try:
             res = await self.chat_completion(
                 messages=[{"role": "user", "content": "Reply with OK only."}],
                 tools=None,
+                override={"provider": provider, "base_url": base_url, "model": model, "api_key": api_key},
             )
             choice = (res.get("choices") or [{}])[0]
             text = ((choice.get("message") or {}).get("content") or "").strip()
-            return {
-                "ok": True,
-                "provider": provider,
-                "model": model,
-                "base_url": base_url,
-                "reply": text[:120],
-            }
+            return {"ok": True, "provider": provider, "model": model, "base_url": base_url, "reply": text[:120]}
         except ProviderError as exc:
-            return {
-                "ok": False,
-                "provider": provider,
-                "model": model,
-                "base_url": base_url,
-                "error": str(exc),
-            }
+            return {"ok": False, "provider": provider, "model": model, "base_url": base_url, "error": str(exc)}

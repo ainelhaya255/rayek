@@ -727,7 +727,12 @@
       const el = $('provider-test-result');
       el.textContent = 'جارٍ الاختبار...';
       try {
-        const r = await api('/api/providers/test', { method: 'POST' });
+        const r = await api('/api/providers/test', { method: 'POST', body: JSON.stringify({
+          provider: $('set-provider').value,
+          base_url: $('set-base-url').value.trim(),
+          model: $('set-model').value.trim(),
+          api_key: $('set-api-key').value.trim(),
+        }) });
         el.textContent = r.ok ? `متصل بنجاح (${r.model})` : r.error;
         el.style.color = r.ok ? 'var(--accent)' : 'var(--danger)';
       } catch (err) {
