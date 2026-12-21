@@ -1,0 +1,303 @@
+"""Configuration management for Rayek (رايق).
+
+Supports .env environment variables merged with persisted runtime settings
+stored in data/settings.json so users can switch models and providers right
+from their phone without restarting the server.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+DATA_DIR = BASE_DIR / "data"
+WORKSPACE_DIR = BASE_DIR / "workspace"
+STATIC_DIR = BASE_DIR / "static"
+SETTINGS_FILE = DATA_DIR / "settings.json"
+ENV_FILE = BASE_DIR / ".env"
+
+
+def load_dotenv(path: Path = ENV_FILE) -> None:
+    """Minimal zero-dependency .env parser."""
+    if not path.exists():
+        return
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip().strip('"').strip("'")
+        if key and key not in os.environ:
+            os.environ[key] = value
+
+
+load_dotenv()
+
+PROVIDER_PRESETS: dict[str, dict[str, Any]] = {
+    "ollama": {
+        "label": "Ollama (محلي على جهازك)",
+        "kind": "local",
+        "base_url": "http://localhost:11434/v1",
+        "default_model": "qwen2.5:7b",
+        "requires_key": False,
+        "notes": "موديلات مفتوحة المصدر مجانية بدون إنترنت (تحتاج Ollama شغال).",
+    },
+    "llamacpp": {
+        "label": "llama.cpp Server (محلي)",
+        "kind": "local",
+        "base_url": "http://localhost:8080/v1",
+        "default_model": "local-model",
+        "requires_key": False,
+        "notes": "ممتاز لتشغيل موديلات GGUF خفيفة مباشرة على الموبايل (Termux).",
+    },
+    "lmstudio": {
+        "label": "LM Studio (محلي)",
+        "kind": "local",
+        "base_url": "http://localhost:1234/v1",
+        "default_model": "local-model",
+        "requires_key": False,
+        "notes": "شغّل السيرفر المحلي داخل LM Studio واضبط العنوان.",
+    },
+    "gemini": {
+        "label": "Google Gemini API",
+        "kind": "cloud",
+        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+        "default_model": "gemini-2.5-flash",
+        "requires_key": True,
+        "notes": "سريع وممتاز بالعربي والبرمجة، وله حصة مجانية.",
+    },
+    "openrouter": {
+        "label": "OpenRouter (موديلات متعددة)",
+        "kind": "cloud",
+        "base_url": "https://openrouter.ai/api/v1",
+        "default_model": "meta-llama/llama-3.3-70b-instruct:free",
+        "requires_key": True,
+        "notes": "وصول لعشرات الموديلات المجانية والمدفوعة بمفتاح واحد.",
+    },
+    "groq": {
+        "label": "Groq (سرعة فائقة)",
+        "kind": "cloud",
+        "base_url": "https://api.groq.com/openai/v1",
+        "default_model": "llama-3.3-70b-versatile",
+        "requires_key": True,
+        "notes": "أسرع استجابة لموديلات Llama و Qwen مفتوحة المصدر.",
+    },
+    "openai": {
+        "label": "OpenAI",
+        "kind": "cloud",
+        "base_url": "https://api.openai.com/v1",
+        "default_model": "gpt-4o-mini",
+        "requires_key": True,
+        "notes": "متوافق مع نماذج GPT القياسية.",
+    },
+    "custom": {
+        "label": "مزوّد مخصص (OpenAI-compatible)",
+        "kind": "custom",
+        "base_url": "",
+        "default_model": "",
+        "requires_key": False,
+        "notes": "أي خادم يدعم /chat/completions مثل vLLM أو DeepSeek أو Together.",
+    },
+}
+
+DEFAULT_SYSTEM_PROMPT = """أنت "رايق" (Rayek)، وكيل ذكاء اصطناعي شخصي مفتوح يعمل للمستخدم من هاتفه.
+تتحدث بالعربية الواضحة والطبيعية (تستطيع استخدام الإنجليزية للمصطلحات البرمجية والأكواد).
+قدراتك الأساسية:
+1. مساعد شخصي: الإجابة، التلخيص، البحث على الويب، تذكّر المعلومات المهمة، وإدارة المهام والتذكيرات.
+2. وكيل برمجة: قراءة وكتابة وتعديل الملفات داخل مساحة العمل، وتشغيل الأوامر عند الحاجة.
+3. وكيل أتمتة: إرسال تنبيهات تليجرام وتشغيل روابط الويبهوك (Webhooks) المحفوظة.
+
+قواعد مهمة:
+- استخدم الأدوات المتاحة عند الحاجة فعلاً (مثل البحث عن معلومة حديثة، حفظ ذكرى أو مهمة، أو إنشاء ملف كود).
+- عند إنشاء أو تعديل ملفات كود، اكتب الكود نظيفاً وموثقاً وأخبر المستخدم بالمسار والنتيجة.
+- إذا كان الأمر غير واضح أو خطير (مثل حذف ملفات مهمة)، اسأل المستخدم أولاً.
+- اجعل ردودك منظمة ومريحة للقراءة على شاشة الموبايل."""
+
+SECRET_FIELDS = {
+    "api_key",
+    "telegram_bot_token",
+    "agent_pin",
+    "provider_keys",
+}
+
+
+def ensure_dirs() -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    WORKSPACE_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def _default_settings() -> dict[str, Any]:
+    provider = os.environ.get("RAYEK_PROVIDER", "ollama").strip().lower()
+    if provider not in PROVIDER_PRESETS:
+        provider = "ollama"
+    preset = PROVIDER_PRESETS[provider]
+    return {
+        "agent_name": os.environ.get("RAYEK_NAME", "Rayek"),
+        "provider": provider,
+        "base_url": os.environ.get("RAYEK_BASE_URL", preset["base_url"]),
+        "model": os.environ.get("RAYEK_MODEL", preset["default_model"]),
+        "api_key": os.environ.get("RAYEK_API_KEY", ""),
+        "provider_keys": {
+            "gemini": os.environ.get("GEMINI_API_KEY", ""),
+            "openrouter": os.environ.get("OPENROUTER_API_KEY", ""),
+            "groq": os.environ.get("GROQ_API_KEY", ""),
+            "openai": os.environ.get("OPENAI_API_KEY", ""),
+        },
+        "temperature": float(os.environ.get("RAYEK_TEMPERATURE", "0.4")),
+        "max_steps": int(os.environ.get("RAYEK_MAX_STEPS", "6")),
+        "system_prompt": DEFAULT_SYSTEM_PROMPT,
+        "allow_shell": os.environ.get("RAYEK_ALLOW_SHELL", "true").lower() in {"1", "true", "yes"},
+        "allow_web": os.environ.get("RAYEK_ALLOW_WEB", "true").lower() in {"1", "true", "yes"},
+        "telegram_bot_token": os.environ.get("TELEGRAM_BOT_TOKEN", ""),
+        "telegram_allowed_ids": os.environ.get("TELEGRAM_ALLOWED_IDS", ""),
+        "telegram_default_chat_id": os.environ.get("TELEGRAM_DEFAULT_CHAT_ID", ""),
+        "agent_pin": os.environ.get("RAYEK_PIN", ""),
+    }
+
+
+def mask_secret(value: str) -> str:
+    if not value:
+        return ""
+    if len(value) <= 6:
+        return "•" * len(value)
+    return f"{value[:3]}•••{value[-4:]}"
+
+
+class SettingsManager:
+    """Thread-safe JSON settings persistence with secret masking."""
+
+    def __init__(self, path: Path = SETTINGS_FILE) -> None:
+        ensure_dirs()
+        self.path = path
+        self._data = _default_settings()
+        self.load()
+
+    def load(self) -> dict[str, Any]:
+        if self.path.exists():
+            try:
+                saved = json.loads(self.path.read_text(encoding="utf-8"))
+                if isinstance(saved, dict):
+                    merged = _default_settings()
+                    for k, v in saved.items():
+                        if k == "provider_keys" and isinstance(v, dict):
+                            merged["provider_keys"].update(v)
+                        else:
+                            merged[k] = v
+                    self._data = merged
+            except Exception:
+                pass
+        return self._data
+
+    def save(self) -> None:
+        ensure_dirs()
+        self.path.write_text(
+            json.dumps(self._data, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+
+    def get_all(self) -> dict[str, Any]:
+        return json.loads(json.dumps(self._data))
+
+    def get_active_api_key(self) -> str:
+        provider = self._data.get("provider", "ollama")
+        keys = self._data.get("provider_keys") or {}
+        if keys.get(provider):
+            return str(keys[provider]).strip()
+        return str(self._data.get("api_key", "")).strip()
+
+    def get_public(self) -> dict[str, Any]:
+        data = self.get_all()
+        pk = data.get("provider_keys") or {}
+        return {
+            "agent_name": data["agent_name"],
+            "provider": data["provider"],
+            "base_url": data["base_url"],
+            "model": data["model"],
+            "api_key_set": bool(self.get_active_api_key()),
+            "api_key_masked": mask_secret(self.get_active_api_key()),
+            "provider_keys_set": {k: bool(v) for k, v in pk.items()},
+            "provider_keys_masked": {k: mask_secret(v) for k, v in pk.items()},
+            "temperature": data["temperature"],
+            "max_steps": data["max_steps"],
+            "system_prompt": data["system_prompt"],
+            "allow_shell": bool(data["allow_shell"]),
+            "allow_web": bool(data["allow_web"]),
+            "telegram_token_set": bool(data["telegram_bot_token"]),
+            "telegram_token_masked": mask_secret(data["telegram_bot_token"]),
+            "telegram_allowed_ids": data["telegram_allowed_ids"],
+            "telegram_default_chat_id": data["telegram_default_chat_id"],
+            "agent_pin_set": bool(data["agent_pin"]),
+            "presets": PROVIDER_PRESETS,
+        }
+
+    def update(self, patch: dict[str, Any]) -> dict[str, Any]:
+        allowed = {
+            "agent_name",
+            "provider",
+            "base_url",
+            "model",
+            "api_key",
+            "provider_keys",
+            "temperature",
+            "max_steps",
+            "system_prompt",
+            "allow_shell",
+            "allow_web",
+            "telegram_bot_token",
+            "telegram_allowed_ids",
+            "telegram_default_chat_id",
+            "agent_pin",
+        }
+        provider_changed = False
+        new_provider = patch.get("provider")
+        if new_provider and new_provider in PROVIDER_PRESETS and new_provider != self._data["provider"]:
+            provider_changed = True
+            self._data["provider"] = new_provider
+            preset = PROVIDER_PRESETS[new_provider]
+            if not patch.get("base_url"):
+                self._data["base_url"] = preset["base_url"]
+            if not patch.get("model"):
+                self._data["model"] = preset["default_model"]
+
+        for key, value in patch.items():
+            if key not in allowed or key == "provider":
+                continue
+            if key in {"api_key", "telegram_bot_token", "agent_pin"}:
+                # Ignore empty strings unless explicit clear_* flag is provided
+                if isinstance(value, str) and value.strip():
+                    self._data[key] = value.strip()
+                    if key == "api_key":
+                        p = self._data["provider"]
+                        self._data.setdefault("provider_keys", {})[p] = value.strip()
+            elif key == "provider_keys" and isinstance(value, dict):
+                self._data.setdefault("provider_keys", {})
+                for pk, pv in value.items():
+                    if isinstance(pv, str) and pv.strip():
+                        self._data["provider_keys"][pk] = pv.strip()
+            elif key == "temperature":
+                self._data[key] = max(0.0, min(2.0, float(value)))
+            elif key == "max_steps":
+                self._data[key] = max(1, min(12, int(value)))
+            elif key in {"allow_shell", "allow_web"}:
+                self._data[key] = bool(value)
+            elif key in {"base_url", "model"}:
+                if isinstance(value, str) and (value.strip() or not provider_changed):
+                    self._data[key] = value.strip().rstrip("/")
+            else:
+                self._data[key] = value
+
+        if patch.get("clear_pin"):
+            self._data["agent_pin"] = ""
+        if patch.get("clear_telegram_token"):
+            self._data["telegram_bot_token"] = ""
+        if patch.get("clear_api_key"):
+            p = self._data["provider"]
+            self._data.setdefault("provider_keys", {})[p] = ""
+            self._data["api_key"] = ""
+
+        self.save()
+        return self.get_public()

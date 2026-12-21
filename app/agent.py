@@ -1,0 +1,156 @@
+"""ReAct / tool-calling agent orchestrator for Rayek."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from .config import SettingsManager
+from .db import Database
+from .providers import LLMClient, ProviderError
+from .tools import ToolRegistry
+
+
+class RayekAgent:
+    """Runs multi-step reasoning + tool execution across local and cloud LLMs."""
+
+    def __init__(self, db: Database, settings: SettingsManager, llm: LLMClient, tools: ToolRegistry) -> None:
+        self.db = db
+        self.settings = settings
+        self.llm = llm
+        self.tools = tools
+
+    def _build_system_prompt(self) -> str:
+        cfg = self.settings.get_all()
+        parts = [cfg["system_prompt"].strip()]
+
+        memories = self.db.list_memories(limit=15)
+        if memories:
+            mem_lines = [f"- [{m['category']}] {m['content']}" for m in memories]
+            parts.append("الذاكرة الدائمة عن المستخدم:\n" + "\n".join(mem_lines))
+
+        open_tasks = self.db.list_tasks(status="open", limit=10)
+        if open_tasks:
+            task_lines = [
+                f"- #{t['id']}: {t['title']}" + (f" (موعد: {t['due_at']})" if t.get("due_at") else "")
+                for t in open_tasks
+            ]
+            parts.append("المهام المفتوحة حالياً:\n" + "\n".join(task_lines))
+
+        webhooks = self.db.list_webhooks()
+        if webhooks:
+            wh_lines = [f"- {w['name']} ({w['method']}): {w['description'] or w['url']}" for w in webhooks[:10]]
+            parts.append("روابط الأتمتة (Webhooks) المتاحة:\n" + "\n".join(wh_lines))
+
+        return "\n\n".join(parts)
+
+    async def run(
+        self,
+        conversation_id: str,
+        user_text: str,
+        source: str = "web",
+        use_tools: bool = True,
+    ) -> dict[str, Any]:
+        cfg = self.settings.get_all()
+        text = user_text.strip()
+        if not text:
+            raise ValueError("الرسالة فارغة.")
+
+        conv = self.db.ensure_conversation(conversation_id, title=text[:48], source=source)
+        existing_msgs = self.db.get_messages(conv["id"], limit=24)
+        if not existing_msgs:
+            self.db.update_conversation_title(conv["id"], text[:48])
+
+        self.db.add_message(conv["id"], "user", text, provider=cfg["provider"], model=cfg["model"])
+
+        messages: list[dict[str, Any]] = [{"role": "system", "content": self._build_system_prompt()}]
+        for m in existing_msgs[-16:]:
+            if m["role"] in {"user", "assistant"}:
+                messages.append({"role": m["role"], "content": m["content"]})
+        messages.append({"role": "user", "content": text})
+
+        tool_schemas = self.tools.get_schemas() if use_tools else None
+        tool_events: list[dict[str, Any]] = []
+        max_steps = int(cfg.get("max_steps", 6))
+        final_reply = ""
+
+        try:
+            for _ in range(max_steps):
+                resp = await self.llm.chat_completion(messages=messages, tools=tool_schemas)
+                choice = (resp.get("choices") or [{}])[0]
+                msg = choice.get("message") or {}
+                tool_calls = msg.get("tool_calls") or []
+                content = msg.get("content") or ""
+
+                if not tool_calls:
+                    final_reply = content.strip() or "تم التنفيذ."
+                    break
+
+                # Preserve assistant tool_call turn
+                messages.append(
+                    {
+                        "role": "assistant",
+                        "content": content,
+                        "tool_calls": tool_calls,
+                    }
+                )
+
+                for tc in tool_calls:
+                    tc_id = tc.get("id") or f"call_{len(tool_events)}"
+                    fn_obj = tc.get("function") or {}
+                    fn_name = str(fn_obj.get("name", ""))
+                    raw_args = fn_obj.get("arguments", "{}")
+                    try:
+                        parsed_args = json.loads(raw_args) if isinstance(raw_args, str) else (raw_args or {})
+                    except json.JSONDecodeError:
+                        parsed_args = {}
+
+                    result_str = await self.tools.execute(fn_name, parsed_args)
+                    tool_events.append(
+                        {
+                            "tool": fn_name,
+                            "args": parsed_args,
+                            "result": result_str[:1200],
+                        }
+                    )
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": tc_id,
+                            "name": fn_name,
+                            "content": result_str,
+                        }
+                    )
+            else:
+                final_reply = "نفّذت عدة خطوات بالأدوات لكن وصلت للحد الأقصى للخطوات. تقدر تكمّل بسؤال تاني."
+
+        except ProviderError as exc:
+            error_msg = f"تعذّر الاتصال بالموديل ({cfg['provider']} / {cfg['model']}):\n{exc}"
+            saved = self.db.add_message(
+                conv["id"],
+                "assistant",
+                error_msg,
+                tool_events=tool_events,
+                provider=cfg["provider"],
+                model=cfg["model"],
+            )
+            return {
+                "ok": False,
+                "conversation_id": conv["id"],
+                "message": saved,
+                "error": str(exc),
+            }
+
+        saved = self.db.add_message(
+            conv["id"],
+            "assistant",
+            final_reply,
+            tool_events=tool_events,
+            provider=cfg["provider"],
+            model=cfg["model"],
+        )
+        return {
+            "ok": True,
+            "conversation_id": conv["id"],
+            "message": saved,
+        }

@@ -1,0 +1,353 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f1211" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="description" content="وكيل ذكاء اصطناعي شخصي مفتوح المصدر للمساعدة والبرمجة والأتمتة على الموبايل" />
+  <title>Rayek — وكيلك الشخصي المفتوح</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="/static/icon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="topbar-start">
+        <button id="btn-conversations" class="icon-btn" type="button" aria-label="سجل المحادثات" title="المحادثات">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 7h16M4 12h10M4 17h13" stroke-linecap="round"/></svg>
+        </button>
+        <div class="brand">
+          <img src="/static/icon.svg" alt="" class="brand-icon" />
+          <div>
+            <h1 class="brand-name" id="header-agent-name">Rayek</h1>
+            <button id="btn-quick-model" class="model-chip" type="button" title="تغيير الموديل والمزوّد">
+              <span class="status-dot" id="provider-dot"></span>
+              <span id="header-model-label">جارٍ التحميل...</span>
+              <svg viewBox="0 0 20 20" fill="currentColor" class="chip-arrow"><path d="M5.5 7.5L10 12l4.5-4.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+      <div class="topbar-end">
+        <button id="btn-new-chat" class="icon-btn" type="button" aria-label="محادثة جديدة" title="محادثة جديدة">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 5v14M5 12h14" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Views -->
+    <main class="main-area">
+      <!-- 1. Chat View -->
+      <section id="view-chat" class="view active" aria-label="المحادثة">
+        <div id="chat-messages" class="chat-stream">
+          <!-- Populated by JS -->
+        </div>
+
+        <div class="composer-wrap">
+          <label class="tools-toggle-row">
+            <span class="tools-inline">
+              <input type="checkbox" id="chk-use-tools" checked />
+              <span>تفعيل الأدوات (بحث، ملفات، أوامر، مهام، أتمتة)</span>
+            </span>
+            <span id="active-provider-badge" class="mode-badge">محلي</span>
+          </label>
+          <form id="chat-form" class="composer">
+            <button id="btn-voice" class="icon-btn voice-btn" type="button" aria-label="إدخال صوتي" title="تكلّم">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8" stroke-linecap="round"/></svg>
+            </button>
+            <textarea id="chat-input" rows="1" placeholder="اسأل Rayek أو اطلب كود أو مهمة..." enterkeyhint="send"></textarea>
+            <button id="btn-send" class="send-btn" type="submit" aria-label="إرسال">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14M13 5l7 7-7 7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+          </form>
+        </div>
+      </section>
+
+      <!-- 2. Files & Terminal View (Coding Agent) -->
+      <section id="view-files" class="view" aria-label="الملفات والطرفية">
+        <div class="panel-header">
+          <div>
+            <h2>مساحة العمل</h2>
+            <p class="muted" id="files-current-path"><bdi dir="ltr">workspace/</bdi></p>
+          </div>
+          <div class="row-actions">
+            <button id="btn-new-file" class="btn-sm btn-primary" type="button">+ ملف جديد</button>
+            <button id="btn-refresh-files" class="btn-sm btn-ghost" type="button">تحديث</button>
+          </div>
+        </div>
+
+        <div id="files-list" class="item-list"></div>
+
+        <div id="file-editor-card" class="editor-box hidden">
+          <div class="editor-bar">
+            <input id="editor-path" type="text" placeholder="اسم الملف مثال: app.py" dir="auto" />
+            <div class="row-actions">
+              <button id="btn-save-file" class="btn-sm btn-primary" type="button">حفظ</button>
+              <button id="btn-delete-file" class="btn-sm btn-danger" type="button">حذف</button>
+              <button id="btn-close-editor" class="btn-sm btn-ghost" type="button">إغلاق</button>
+            </div>
+          </div>
+          <textarea id="editor-content" class="code-textarea" dir="ltr" spellcheck="false" placeholder="اكتب الكود هنا..."></textarea>
+        </div>
+
+        <div class="section-block">
+          <div class="sub-header">
+            <h3>تشغيل أمر (<bdi dir="ltr">Shell</bdi>)</h3>
+            <span class="muted">داخل <bdi dir="ltr">workspace/</bdi></span>
+          </div>
+          <form id="shell-form" class="inline-form">
+            <input id="shell-input" type="text" dir="ltr" placeholder="python3 welcome.py" />
+            <button class="btn-sm btn-primary" type="submit">تشغيل</button>
+          </form>
+          <pre id="shell-output" class="terminal-out hidden" dir="ltr"></pre>
+        </div>
+      </section>
+
+      <!-- 3. Tasks & Memory View (Personal Assistant) -->
+      <section id="view-tasks" class="view" aria-label="المهام والذاكرة">
+        <div class="segmented" role="tablist">
+          <button type="button" class="seg-btn active" data-subtab="tasks">المهام والتذكيرات</button>
+          <button type="button" class="seg-btn" data-subtab="memory">الذاكرة الدائمة</button>
+        </div>
+
+        <div id="subtab-tasks">
+          <form id="task-form" class="stack-form">
+            <input id="task-title" type="text" placeholder="مهمة أو تذكير جديد..." required />
+            <div class="form-row-2">
+              <input id="task-due" type="datetime-local" aria-label="موعد التذكير" />
+              <button class="btn-primary" type="submit">إضافة</button>
+            </div>
+          </form>
+          <div id="tasks-list" class="item-list"></div>
+        </div>
+
+        <div id="subtab-memory" class="hidden">
+          <form id="memory-form" class="stack-form">
+            <textarea id="memory-content" rows="2" placeholder="اكتب معلومة عايز الوكيل يفتكرها دايماً..." required></textarea>
+            <div class="form-row-2">
+              <select id="memory-category">
+                <option value="personal">شخصي</option>
+                <option value="work">عمل</option>
+                <option value="code">برمجة</option>
+                <option value="pref">تفضيلات</option>
+              </select>
+              <button class="btn-primary" type="submit">حفظ بالذاكرة</button>
+            </div>
+          </form>
+          <div id="memories-list" class="item-list"></div>
+        </div>
+      </section>
+
+      <!-- 4. Automation View (Telegram + Webhooks + Alerts) -->
+      <section id="view-auto" class="view" aria-label="الأتمتة">
+        <div class="panel-header">
+          <div>
+            <h2>الأتمتة والربط</h2>
+            <p class="muted">تليجرام + Webhooks (n8n / Make / Home Assistant)</p>
+          </div>
+        </div>
+
+        <div class="surface-block">
+          <div class="sub-header">
+            <h3>بوت تليجرام</h3>
+            <span id="tg-status-pill" class="pill">غير مُعدّ</span>
+          </div>
+          <p class="muted small-text" id="tg-status-desc">اضبط التوكن من تبويب الإعدادات عشان تكلّم وكيلك من تليجرام على الفون بدون IP عام.</p>
+          <div class="row-actions">
+            <button id="btn-tg-restart" class="btn-sm btn-ghost" type="button">إعادة تشغيل البوت</button>
+            <button id="btn-goto-tg-settings" class="btn-sm btn-primary" type="button">إعداد التوكن</button>
+          </div>
+        </div>
+
+        <div class="section-block">
+          <h3>إضافة Webhook أتمتة</h3>
+          <form id="webhook-form" class="stack-form">
+            <div class="form-row-2">
+              <input id="wh-name" type="text" placeholder="الاسم (مثال: light_on)" required />
+              <select id="wh-method">
+                <option value="POST">POST</option>
+                <option value="GET">GET</option>
+                <option value="PUT">PUT</option>
+              </select>
+            </div>
+            <input id="wh-url" type="url" dir="ltr" placeholder="https://n8n.example.com/webhook/..." required />
+            <input id="wh-desc" type="text" placeholder="وصف مختصر عشان الوكيل يعرف يستخدمه إمتى" />
+            <button class="btn-primary" type="submit">حفظ الويبهوك</button>
+          </form>
+          <div id="webhooks-list" class="item-list"></div>
+        </div>
+
+        <div class="section-block">
+          <div class="sub-header">
+            <h3>سجل التنبيهات</h3>
+            <button id="btn-refresh-notifs" class="btn-sm btn-ghost" type="button">تحديث</button>
+          </div>
+          <div id="notifications-list" class="item-list"></div>
+        </div>
+      </section>
+
+      <!-- 5. Settings View -->
+      <section id="view-settings" class="view" aria-label="الإعدادات">
+        <div class="panel-header">
+          <div>
+            <h2>الإعدادات والموديل</h2>
+            <p class="muted">بدّل بين الموديل المحلي والـ API بلمسة واحدة</p>
+          </div>
+        </div>
+
+        <form id="settings-form" class="settings-stack">
+          <div class="surface-block">
+            <h3>محرك الذكاء الاصطناعي</h3>
+            <label class="field">
+              <span>المزوّد (محلي أو سحابي)</span>
+              <select id="set-provider"></select>
+            </label>
+            <p class="muted small-text" id="set-provider-notes"></p>
+            <label class="field">
+              <span>رابط السيرفر (Base URL)</span>
+              <input id="set-base-url" type="text" dir="ltr" placeholder="http://localhost:11434/v1" />
+            </label>
+            <label class="field">
+              <span>اسم الموديل</span>
+              <div class="inline-form">
+                <input id="set-model" type="text" dir="ltr" placeholder="qwen2.5:7b" list="models-datalist" />
+                <button id="btn-fetch-models" class="btn-sm btn-ghost" type="button">جلب</button>
+              </div>
+              <datalist id="models-datalist"></datalist>
+            </label>
+            <label class="field">
+              <span>مفتاح API <small id="set-key-status" class="muted"></small></span>
+              <input id="set-api-key" type="password" dir="rtl" placeholder="اختياري — اتركه فارغاً مع Ollama" autocomplete="off" />
+            </label>
+            <div class="row-actions">
+              <button id="btn-test-provider" class="btn-sm btn-ghost" type="button">اختبار الاتصال</button>
+              <span id="provider-test-result" class="small-text muted"></span>
+            </div>
+          </div>
+
+          <div class="surface-block">
+            <h3>سلوك الوكيل والأمان</h3>
+            <div class="form-row-2">
+              <label class="field">
+                <span>اسم الوكيل</span>
+                <input id="set-agent-name" type="text" />
+              </label>
+              <label class="field">
+                <span>أقصى خطوات أدوات</span>
+                <input id="set-max-steps" type="number" min="1" max="12" />
+              </label>
+            </div>
+            <label class="field">
+              <span>درجة الإبداع (Temperature)</span>
+              <input id="set-temp" type="number" step="0.1" min="0" max="2" />
+            </label>
+            <label class="field">
+              <span>توجيه النظام (System Prompt)</span>
+              <textarea id="set-system-prompt" rows="4"></textarea>
+            </label>
+            <label class="switch-row">
+              <span>السماح بتشغيل أوامر Shell داخل <bdi dir="ltr">workspace/</bdi></span>
+              <input id="set-allow-shell" type="checkbox" />
+            </label>
+            <label class="switch-row">
+              <span>السماح بالبحث وقراءة صفحات الويب</span>
+              <input id="set-allow-web" type="checkbox" />
+            </label>
+            <label class="field">
+              <span>رمز حماية الواجهة (PIN اختياري) <small id="set-pin-status" class="muted"></small></span>
+              <input id="set-pin" type="password" dir="auto" placeholder="موصى به عند الفتح من خارج الشبكة" autocomplete="off" />
+            </label>
+          </div>
+
+          <div class="surface-block" id="tg-settings-block">
+            <h3>ربط تليجرام (اختياري)</h3>
+            <label class="field">
+              <span>Bot Token من @BotFather <small id="set-tg-status" class="muted"></small></span>
+              <input id="set-tg-token" type="password" dir="ltr" placeholder="123456:ABC-DEF..." autocomplete="off" />
+            </label>
+            <label class="field">
+              <span>الأرقام المسموح لها (User IDs مفصولة بفاصلة)</span>
+              <input id="set-tg-allowed" type="text" dir="auto" placeholder="اتركه فارغاً للتجربة أو اكتب رقمك للحماية" />
+            </label>
+            <label class="field">
+              <span>Chat ID للتنبيهات التلقائية</span>
+              <input id="set-tg-chat-id" type="text" dir="auto" placeholder="اكتب /id للبوت لمعرفته" />
+            </label>
+          </div>
+
+          <button class="btn-primary full-btn" type="submit">حفظ الإعدادات</button>
+        </form>
+      </section>
+    </main>
+
+    <!-- Bottom Tab Navigation (Mobile-first) -->
+    <nav class="bottom-nav" aria-label="التنقل الرئيسي">
+      <button type="button" class="nav-btn active" data-tab="chat">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 12a8 8 0 0 1-8 8H5l-2 2v-7a8 8 0 0 1 8-8h2a8 8 0 0 1 8 5Z" stroke-linejoin="round"/></svg>
+        <span>المحادثة</span>
+      </button>
+      <button type="button" class="nav-btn" data-tab="files">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z" stroke-linejoin="round"/></svg>
+        <span>الملفات</span>
+      </button>
+      <button type="button" class="nav-btn" data-tab="tasks">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 12l2 2 4-4M5 6h14M5 12h2M5 18h14" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span>المهام</span>
+      </button>
+      <button type="button" class="nav-btn" data-tab="auto">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8Z" stroke-linejoin="round"/></svg>
+        <span>الأتمتة</span>
+      </button>
+      <button type="button" class="nav-btn" data-tab="settings">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
+        <span>الإعدادات</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Conversations Drawer -->
+  <div id="conv-drawer" class="overlay hidden" role="dialog" aria-label="سجل المحادثات">
+    <div class="drawer-sheet">
+      <div class="sub-header">
+        <h3>المحادثات السابقة</h3>
+        <button id="btn-close-drawer" class="icon-btn" type="button" aria-label="إغلاق">✕</button>
+      </div>
+      <button id="btn-drawer-new" class="btn-primary full-btn" type="button">+ محادثة جديدة</button>
+      <div id="conversations-list" class="item-list"></div>
+    </div>
+  </div>
+
+  <!-- Quick Model Switcher Sheet -->
+  <div id="model-sheet" class="overlay hidden" role="dialog" aria-label="تبديل الموديل">
+    <div class="modal-sheet">
+      <div class="sub-header">
+        <h3>تبديل سريع للمزوّد</h3>
+        <button id="btn-close-model-sheet" class="icon-btn" type="button" aria-label="إغلاق">✕</button>
+      </div>
+      <div id="quick-presets-list" class="preset-list"></div>
+      <button id="btn-more-settings" class="btn-ghost full-btn" type="button">فتح إعدادات المفتاح والموديل</button>
+    </div>
+  </div>
+
+  <!-- PIN Gate -->
+  <div id="pin-modal" class="overlay hidden" role="dialog" aria-label="رمز الدخول">
+    <form id="pin-form" class="modal-sheet pin-box">
+      <h3>أدخل رمز الدخول (PIN)</h3>
+      <p class="muted small-text">هذا الوكيل محمي برمز سري.</p>
+      <input id="pin-input" type="password" inputmode="numeric" placeholder="••••" dir="ltr" required />
+      <p id="pin-error" class="error-text hidden"></p>
+      <button class="btn-primary full-btn" type="submit">دخول</button>
+    </form>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,15 @@
+services:
+  rayek:
+    build: .
+    container_name: rayek-agent
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - ./data:/app/data
+      - ./workspace:/app/workspace
+    extra_hosts:
+      - "host.docker.internal:host-gateway"

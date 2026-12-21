@@ -1,0 +1,204 @@
+"""Unified OpenAI-compatible LLM client for Rayek.
+
+Works with BOTH:
+- Local open-source engines: Ollama, llama.cpp server, LM Studio, vLLM
+- Cloud APIs: Gemini (OpenAI endpoint), OpenRouter, Groq, OpenAI, Custom
+
+Uses Python stdlib urllib so zero heavy SDKs are needed (ideal for Android Termux).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import urllib.error
+import urllib.request
+from typing import Any
+
+from .config import PROVIDER_PRESETS, SettingsManager
+
+
+class ProviderError(RuntimeError):
+    """Actionable error raised when an LLM provider request fails."""
+
+
+def _http_json(
+    url: str,
+    method: str = "GET",
+    payload: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
+    timeout: int = 90,
+) -> dict[str, Any]:
+    req_headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "User-Agent": "RayekAgent/1.0",
+    }
+    if headers:
+        req_headers.update(headers)
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            return json.loads(raw) if raw.strip() else {}
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")[:500]
+        raise ProviderError(f"HTTP {exc.code}: {body}") from exc
+    except urllib.error.URLError as exc:
+        raise ProviderError(f"تعذّر الاتصال بالمزوّد ({url}): {exc.reason}") from exc
+    except TimeoutError as exc:
+        raise ProviderError(f"انتهت مهلة الاتصال بالمزوّد ({url}).") from exc
+    except json.JSONDecodeError as exc:
+        raise ProviderError("استجابة غير صالحة (ليست JSON) من المزوّد.") from exc
+
+
+def _build_headers(provider: str, api_key: str) -> dict[str, str]:
+    headers: dict[str, str] = {}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    elif provider == "ollama":
+        headers["Authorization"] = "Bearer ollama"
+    if provider == "openrouter":
+        headers["HTTP-Referer"] = "https://github.com/rayek-agent"
+        headers["X-Title"] = "Rayek Personal Agent"
+    return headers
+
+
+def _chat_completion_sync(
+    provider: str,
+    base_url: str,
+    model: str,
+    api_key: str,
+    messages: list[dict[str, Any]],
+    tools: list[dict[str, Any]] | None = None,
+    temperature: float = 0.4,
+    timeout: int = 90,
+) -> dict[str, Any]:
+    if not base_url:
+        raise ProviderError("لم يتم تحديد رابط السيرفر (Base URL) في الإعدادات.")
+    if not model:
+        raise ProviderError("لم يتم تحديد اسم الموديل في الإعدادات.")
+
+    preset = PROVIDER_PRESETS.get(provider, {})
+    if preset.get("requires_key") and not api_key:
+        raise ProviderError(
+            f"المزوّد '{preset.get('label', provider)}' يحتاج مفتاح API. أضفه من تبويب الإعدادات أو بدّل إلى Ollama المحلي."
+        )
+
+    url = base_url.rstrip("/") + "/chat/completions"
+    payload: dict[str, Any] = {
+        "model": model,
+        "messages": messages,
+        "temperature": temperature,
+    }
+    if tools:
+        payload["tools"] = tools
+        payload["tool_choice"] = "auto"
+
+    headers = _build_headers(provider, api_key)
+    try:
+        return _http_json(url, method="POST", payload=payload, headers=headers, timeout=timeout)
+    except ProviderError as exc:
+        # Some local/free models reject native tool calling schemas; fall back cleanly.
+        msg = str(exc).lower()
+        if tools and ("tool" in msg or "function" in msg or "http 400" in msg or "http 422" in msg):
+            payload.pop("tools", None)
+            payload.pop("tool_choice", None)
+            return _http_json(url, method="POST", payload=payload, headers=headers, timeout=timeout)
+        raise
+
+
+def _list_models_sync(provider: str, base_url: str, api_key: str) -> list[str]:
+    if not base_url:
+        return []
+    # Ollama native /api/tags gives clean installed local models list
+    if provider == "ollama":
+        root = base_url.rstrip("/")
+        if root.endswith("/v1"):
+            root = root[:-3]
+        try:
+            data = _http_json(f"{root}/api/tags", method="GET", timeout=8)
+            models = [m["name"] for m in data.get("models", []) if isinstance(m, dict) and m.get("name")]
+            if models:
+                return models
+        except ProviderError:
+            pass
+
+    headers = _build_headers(provider, api_key)
+    try:
+        data = _http_json(base_url.rstrip("/") + "/models", method="GET", headers=headers, timeout=12)
+        items = data.get("data", []) if isinstance(data, dict) else []
+        return [str(m["id"]) for m in items if isinstance(m, dict) and m.get("id")][:80]
+    except ProviderError:
+        return []
+
+
+class LLMClient:
+    """Async facade over SettingsManager + OpenAI-compatible HTTP calls."""
+
+    def __init__(self, settings: SettingsManager) -> None:
+        self.settings = settings
+
+    async def chat_completion(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+        override: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        cfg = self.settings.get_all()
+        provider = (override or {}).get("provider", cfg["provider"])
+        base_url = (override or {}).get("base_url", cfg["base_url"])
+        model = (override or {}).get("model", cfg["model"])
+        temperature = (override or {}).get("temperature", cfg["temperature"])
+        api_key = (override or {}).get("api_key", self.settings.get_active_api_key())
+        return await asyncio.to_thread(
+            _chat_completion_sync,
+            provider,
+            base_url,
+            model,
+            api_key,
+            messages,
+            tools,
+            temperature,
+        )
+
+    async def list_models(
+        self,
+        provider: str | None = None,
+        base_url: str | None = None,
+        api_key: str | None = None,
+    ) -> list[str]:
+        cfg = self.settings.get_all()
+        p = provider or cfg["provider"]
+        u = base_url or cfg["base_url"]
+        k = api_key if api_key else (cfg.get("provider_keys", {}).get(p) or (cfg.get("api_key", "") if p == cfg["provider"] else ""))
+        return await asyncio.to_thread(_list_models_sync, p, u, k)
+
+    async def test_connection(self) -> dict[str, Any]:
+        cfg = self.settings.get_all()
+        provider = cfg["provider"]
+        model = cfg["model"]
+        base_url = cfg["base_url"]
+        try:
+            res = await self.chat_completion(
+                messages=[{"role": "user", "content": "Reply with OK only."}],
+                tools=None,
+            )
+            choice = (res.get("choices") or [{}])[0]
+            text = ((choice.get("message") or {}).get("content") or "").strip()
+            return {
+                "ok": True,
+                "provider": provider,
+                "model": model,
+                "base_url": base_url,
+                "reply": text[:120],
+            }
+        except ProviderError as exc:
+            return {
+                "ok": False,
+                "provider": provider,
+                "model": model,
+                "base_url": base_url,
+                "error": str(exc),
+            }
