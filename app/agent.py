@@ -20,14 +20,32 @@ class RayekAgent:
         self.llm = llm
         self.tools = tools
 
+    # Always appended (even if the user edited system_prompt in settings):
+    # Egyptian-dialect understanding + how to use saved memories.
+    DIALECT_AND_MEMORY_RULES = """فهم اللهجة المصرية (مهم جدًا):
+- المستخدم بيتكلم غالبًا بالعامية المصرية. افهمها مباشرة ولا تطلب توضيحًا لكلمات عامية واضحة.
+- أمثلة: «ايه/إيه» = ماذا، «بحب» = أُحب، «عايز» = أريد، «كده» = هكذا، «دلوقتي» = الآن، «ازاي» = كيف، «فين» = أين، «امتى» = متى، «ليه» = لماذا، «مش» = ليس/لا، «اوي» = جدًا، «حاجة» = شيء، «افتكر/فاكر» = تذكّر/تتذكّر.
+- مثال: سؤال «انا بحب ايه؟» معناه «ماذا أُحب؟» — جاوب من الذاكرة الدائمة مباشرة (مثلًا: القهوة) من غير ما تسأل عن توضيح.
+- رد بالعامية المصرية الخفيفة القريبة من كلام المستخدم ما لم يطلب الفصحى.
+
+استخدام الذاكرة الدائمة (إلزامي):
+- قسم «الذاكرة الدائمة عن المستخدم» اللي تحت ده حقائق محفوظة عن المستخدم نفسه. اعتبرها معرفة مؤكدة عنه.
+- أي سؤال شخصي عن المستخدم (بيحب ايه، اسمه ايه، بيشتغل ايه، تفضيلاته...) جاوب عليه من الذاكرة دي مباشرة وبثقة، من غير أدوات ومن غير طلب توضيح.
+- ما تقولش «مش عارف» أو «وضّح قصدك» عن معلومة موجودة في الذاكرة. لو المعلومة مش موجودة فعلًا، قول إنها مش محفوظة واعرض تحفظها."""
+
     def _build_system_prompt(self) -> str:
         cfg = self.settings.get_all()
-        parts = [cfg["system_prompt"].strip()]
+        parts = [cfg["system_prompt"].strip(), self.DIALECT_AND_MEMORY_RULES]
 
-        memories = self.db.list_memories(limit=15)
+        memories = self.db.list_memories(limit=30)
         if memories:
             mem_lines = [f"- [{m['category']}] {m['content']}" for m in memories]
-            parts.append("الذاكرة الدائمة عن المستخدم:\n" + "\n".join(mem_lines))
+            parts.append(
+                "الذاكرة الدائمة عن المستخدم (حقائق مؤكدة عنه — جاوب منها على أي سؤال شخصي مباشرة):\n"
+                + "\n".join(mem_lines)
+            )
+        else:
+            parts.append("الذاكرة الدائمة عن المستخدم: فاضية لسه (ما فيش حقائق محفوظة).")
 
         open_tasks = self.db.list_tasks(status="open", limit=10)
         if open_tasks:
@@ -67,6 +85,21 @@ class RayekAgent:
         for m in existing_msgs[-16:]:
             if m["role"] in {"user", "assistant"}:
                 messages.append({"role": m["role"], "content": m["content"]})
+        # Repeat memories right before the user turn: small/free models often
+        # ignore facts buried at the top of a long system prompt.
+        memories = self.db.list_memories(limit=30)
+        if memories:
+            mem_lines = "; ".join(m["content"] for m in memories)
+            messages.append(
+                {
+                    "role": "system",
+                    "content": (
+                        f"تذكير قبل الرد: الحقائق المحفوظة عن المستخدم هي: {mem_lines}. "
+                        "لو سؤاله شخصي أو بالعامية المصرية (زي «انا بحب ايه؟») جاوب من الحقائق دي مباشرة "
+                        "من غير طلب توضيح."
+                    ),
+                }
+            )
         messages.append({"role": "user", "content": text})
 
         tool_schemas = self.tools.get_schemas() if use_tools else None
