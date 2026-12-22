@@ -124,17 +124,22 @@ def test_agent_tool_calling_loop():
         assert res["ok"] is True
         assert len(res["message"]["tool_events"]) == 2
         assert "60" in res["message"]["content"]
-        assert len(db.list_memories()) == 1
+        assert any("بايثون" in m["content"] for m in db.list_memories(limit=50))  # + seeded profile memories
 
 
 def test_api_endpoints_and_pin():
     port = 18089
     base = f"http://127.0.0.1:{port}"
+    import os
+    _tmp = tempfile.mkdtemp(prefix="rayek-api-test-")
+    _env = {**os.environ, "RAYEK_DATA_DIR": f"{_tmp}/data", "RAYEK_WORKSPACE_DIR": f"{_tmp}/workspace",
+            "RAYEK_ALLOW_SHELL": "true", "AGENT_PIN": "", "RAYEK_PIN": ""}
     proc = subprocess.Popen(
         [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(port)],
         cwd=str(Path(__file__).resolve().parent.parent),
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+        env=_env,
     )
     try:
         # Wait for server ready
@@ -155,7 +160,8 @@ def test_api_endpoints_and_pin():
 
         # Tools schema list
         code, tools_data = _req(base, "GET", "/api/tools")
-        assert code == 200 and len(tools_data["tools"]) >= 12
+        assert code == 200 and len(tools_data["tools"]) >= 15
+        assert {"create_document", "research_web", "schedule_agent_task"} <= {t["name"] for t in tools_data["tools"]}
 
         # Files write/read/shell/delete round-trip
         code, _ = _req(base, "POST", "/api/files/write", {"path": "_test_check.py", "content": "print('rayek_ok')"})
@@ -190,6 +196,16 @@ def test_api_endpoints_and_pin():
         code, d = _req(base, "DELETE", f"/api/webhooks/{wh['id']}")
         assert code == 200 and d["deleted"] is True
 
+        # Document download endpoint (workspace/documents only)
+        code, _ = _req(base, "POST", "/api/files/write", {"path": "documents/hello.txt", "content": "rayek doc"})
+        assert code == 200
+        code, ddata = _req(base, "GET", "/api/files/download?path=documents%2Fhello.txt")
+        assert code == 200 and "rayek doc" in ddata
+        code, _ = _req(base, "GET", "/api/files/download?path=welcome.py")
+        assert code == 404
+        code, _ = _req(base, "GET", "/api/files/download?path=..%2Fdata%2Fsettings.json")
+        assert code in (400, 404)
+
         # PIN auth enforcement & clearing
         code, _ = _req(base, "PUT", "/api/settings", {"agent_pin": "9999"})
         assert code == 200
@@ -209,9 +225,144 @@ def test_api_endpoints_and_pin():
             proc.kill()
 
 
+def test_create_document_formats():
+    import zipfile as _zip
+    from app import tools as tools_mod
+    from app.documents import create_document_bytes
+
+    arabic = "# تقرير\n\nده **نص عربي** للتجربة.\n\n| الاسم | العمر |\n|---|---|\n| أحمد | 30 |\n| سارة | 25 |"
+    docx, warn = create_document_bytes("docx", "تقرير تجريبي", arabic)
+    assert warn is None and docx[:2] == b"PK"
+    with _zip.ZipFile(__import__("io").BytesIO(docx)) as zf:
+        assert zf.testzip() is None
+        names = set(zf.namelist())
+        assert {"[Content_Types].xml", "word/document.xml", "word/styles.xml"} <= names
+        doc_xml = zf.read("word/document.xml").decode("utf-8")
+        assert "نص عربي" in doc_xml and "<w:bidi" in doc_xml and "<w:tbl>" in doc_xml
+
+    xlsx, _ = create_document_bytes("xlsx", "بيانات", "", '[["الاسم","العمر"],["أحمد",30]]')
+    with _zip.ZipFile(__import__("io").BytesIO(xlsx)) as zf:
+        assert zf.testzip() is None
+        sheet = zf.read("xl/worksheets/sheet1.xml").decode("utf-8")
+        assert "أحمد" in sheet and "<v>30</v>" in sheet and 'rightToLeft="1"' in sheet
+    xlsx_csv, _ = create_document_bytes("xlsx", "csv", "name,age\nMona,41")
+    assert xlsx_csv[:2] == b"PK"
+
+    pdf, warn = create_document_bytes("pdf", "Report", "Hello Rayek\nSecond line")
+    assert pdf.startswith(b"%PDF") and b"%%EOF" in pdf and warn is None
+    pdf_ar, warn_ar = create_document_bytes("pdf", "تقرير", "نص عربي بس")
+    assert pdf_ar.startswith(b"%PDF") and warn_ar and "docx" in warn_ar
+
+    md, _ = create_document_bytes("md", "عنوان", "محتوى")
+    assert "محتوى" in md.decode("utf-8")
+
+    # Tool layer writes into workspace/documents with a download URL.
+    with tempfile.TemporaryDirectory() as tmp:
+        old = tools_mod.WORKSPACE_DIR
+        tools_mod.WORKSPACE_DIR = Path(tmp)
+        try:
+            res = tools_mod._create_document_sync("docx", "تقرير", arabic)
+        finally:
+            tools_mod.WORKSPACE_DIR = old
+        assert res["saved"] and res["path"].startswith("documents/")
+        assert res["download_url"].startswith("/api/files/download?path=")
+        assert (Path(tmp) / res["path"]).is_file()
+
+
+def test_research_web_mocked():
+    from app import tools as tools_mod
+
+    orig_search, orig_fetch = tools_mod._duckduckgo_search_sync, tools_mod._fetch_url_sync
+    tools_mod._duckduckgo_search_sync = lambda q, max_results=5: [
+        {"title": f"مصدر {i}", "url": f"https://example.com/{i}", "snippet": f"نبذة {i}"}
+        for i in range(1, 6)
+    ]
+    def fake_fetch(url, max_chars=4000):
+        if url.endswith("/2"):
+            raise RuntimeError("blocked")
+        return f"محتوى {url}"
+    tools_mod._fetch_url_sync = fake_fetch
+    try:
+        res = tools_mod._research_web_sync("سؤال تجريبي")
+    finally:
+        tools_mod._duckduckgo_search_sync, tools_mod._fetch_url_sync = orig_search, orig_fetch
+    assert len(res["sources"]) == 3
+    assert [s["n"] for s in res["sources"]] == [1, 2, 3]
+    assert res["sources"][0]["excerpt"].startswith("محتوى")
+    assert "fetch_error" in res["sources"][1]  # failure kept honest, snippet remains
+    assert res["sources"][1]["snippet"]
+
+
+def test_scheduled_agent_task_execution():
+    from app.scheduler import ReminderScheduler, execution_prompt
+
+    assert execution_prompt({"notes": "نفذ: اعمل كذا", "title": "x"}) == "اعمل كذا"
+    assert execution_prompt({"notes": "تذكير عادي", "title": "x"}) is None
+
+    class FakeAgent:
+        def __init__(self):
+            self.calls = []
+        async def run(self, conv_id, text, source="web", use_tools=True, allow_scheduling=True):
+            self.calls.append((conv_id, text, source, allow_scheduling))
+            return {"ok": True, "message": {"content": "النتيجة جاهزة ✅"}}
+
+    class FakeTelegram:
+        def __init__(self):
+            self.sent = []
+        async def send_text(self, chat_id, text):
+            self.sent.append((chat_id, text))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        sm = SettingsManager(tmp_path / "settings.json")
+        sm.update({"telegram_bot_token": "test-token", "telegram_default_chat_id": "123"})
+        db = Database(tmp_path / "rayek.db")
+        agent, tg = FakeAgent(), FakeTelegram()
+        sched = ReminderScheduler(db, sm, tg, agent=agent)
+
+        exec_task = db.add_task("ملخص الصبح", "نفذ: لخّص أخبار النهاردة", "2020-01-01T09:00")
+        plain_task = db.add_task("اشرب مية", "", "2020-01-01T09:00")
+        future_task = db.add_task("لسه بدري", "نفذ: حاجة", "2999-01-01T09:00")
+
+        outcomes = asyncio.run(sched.run_due_once("2020-01-02T00:00"))
+        assert outcomes == ["executed", "reminded"], outcomes
+        assert len(agent.calls) == 1 and agent.calls[0][3] is False  # no re-scheduling loop
+        notifs = db.list_notifications()
+        assert any("خلصت مهمة مجدولة" in n["title"] and "النتيجة جاهزة" in n["body"] for n in notifs)
+        assert any("تذكير" in n["title"] for n in notifs)
+        assert len(tg.sent) == 2
+        tasks = {t["id"]: t for t in db.list_tasks()}
+        assert tasks[exec_task["id"]]["status"] == "done" and tasks[exec_task["id"]]["notified"] == 1
+        assert tasks[future_task["id"]]["notified"] == 0
+        # Second pass: nothing re-runs (no loops).
+        assert asyncio.run(sched.run_due_once("2020-01-02T00:00")) == []
+        assert len(agent.calls) == 1
+
+
+def test_new_tool_schemas():
+    with tempfile.TemporaryDirectory() as tmp:
+        sm = SettingsManager(Path(tmp) / "settings.json")
+        db = Database(Path(tmp) / "rayek.db")
+        tools = ToolRegistry(db, sm)
+        names = {s["function"]["name"] for s in tools.get_schemas()}
+        assert {"create_document", "research_web", "schedule_agent_task"} <= names
+        names_no_sched = {s["function"]["name"] for s in tools.get_schemas(include_scheduling=False)}
+        assert "schedule_agent_task" not in names_no_sched
+        # schedule_agent_task tool round-trip
+        out = asyncio.run(tools.execute("schedule_agent_task", {
+            "title": "تقرير", "prompt": "اعمل تقرير", "due_at": "2999-01-01T09:00",
+        }))
+        data = json.loads(out)
+        assert data["scheduled"] and data["task"]["notes"].startswith("نفذ:")
+
+
 if __name__ == "__main__":
     test_settings_and_masking()
     test_workspace_sandbox()
     test_agent_tool_calling_loop()
+    test_create_document_formats()
+    test_research_web_mocked()
+    test_scheduled_agent_task_execution()
+    test_new_tool_schemas()
     test_api_endpoints_and_pin()
     print("ALL RAYEK TESTS PASSED")

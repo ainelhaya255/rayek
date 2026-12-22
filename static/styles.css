@@ -1036,3 +1036,10 @@ input:focus, select:focus, textarea:focus {
 .attach-chip{background:var(--surface,#1c2433);border:1px solid var(--border,#333);border-radius:999px;padding:4px 10px;font-size:13px}
 .attach-chip button{background:none;border:none;color:inherit;cursor:pointer}
 #btn-attach{font-size:19px}
+
+/* Voice replies + document downloads */
+.speak-btn { background: none; border: none; cursor: pointer; font-size: 15px; padding: 2px 4px; line-height: 1; }
+.download-row { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 6px; }
+.download-btn { display: inline-flex; align-items: center; gap: 6px; margin: 4px 0; padding: 8px 14px; border: none; border-radius: 10px; background: #1f4e79; color: #fff; font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
+.download-btn:active { opacity: .85; }
+.msg-bubble a { color: inherit; text-decoration: underline; word-break: break-all; }

@@ -33,7 +33,7 @@ llm = LLMClient(settings)
 tools = ToolRegistry(db, settings)
 agent = RayekAgent(db, settings, llm, tools)
 telegram_bot = TelegramBotService(agent, db, settings)
-scheduler = ReminderScheduler(db, settings, telegram_bot)
+scheduler = ReminderScheduler(db, settings, telegram_bot, agent=agent)
 
 
 def _seed_workspace() -> None:
@@ -143,6 +143,42 @@ async def generated_image(name: str) -> FileResponse:
         raise HTTPException(status_code=404, detail="الصورة غير موجودة.")
     media = "image/png" if name.lower().endswith(".png") else "image/jpeg"
     return FileResponse(target, media_type=media)
+
+
+DOWNLOAD_MEDIA = {
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".pdf": "application/pdf",
+    ".md": "text/markdown; charset=utf-8",
+    ".txt": "text/plain; charset=utf-8",
+    ".csv": "text/csv; charset=utf-8",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+}
+
+
+@app.get("/api/files/download")
+async def download_file(
+    path: str = Query(...),
+    pin: str | None = Query(default=None),
+    x_agent_pin: str | None = Header(default=None),
+) -> FileResponse:
+    """PIN-protected download of a generated workspace file (documents/,
+    images/, uploads/). PIN via X-Agent-Pin header (the chat UI fetches it
+    as a blob) or ?pin= for a direct link."""
+    configured = str(settings.get_all().get("agent_pin", "")).strip()
+    if configured and x_agent_pin != configured and pin != configured:
+        raise HTTPException(status_code=401, detail="رمز الدخول (PIN) غير صحيح أو مطلوب.")
+    try:
+        target = resolve_workspace_path(path)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    rel_parts = target.relative_to(WORKSPACE_DIR.resolve()).parts
+    if not rel_parts or rel_parts[0] not in {"documents", "images", "uploads"} or not target.is_file():
+        raise HTTPException(status_code=404, detail="الملف غير موجود.")
+    media = DOWNLOAD_MEDIA.get(target.suffix.lower(), "application/octet-stream")
+    return FileResponse(target, media_type=media, filename=target.name)
 
 
 # --- Public Health & Auth Check ---

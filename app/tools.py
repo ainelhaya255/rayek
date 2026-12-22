@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import WORKSPACE_DIR, SettingsManager, ensure_dirs
+from .documents import create_document_bytes, has_arabic, safe_filename
 from .db import Database
 
 SAFE_OPS = {
@@ -323,6 +324,72 @@ def _facebook_graph_sync(cfg: dict[str, Any], path: str, params: dict[str, Any] 
         raise ValueError(f"Graph API HTTP {exc.code}: {body}") from exc
 
 
+def _research_web_sync(query: str, max_sources: int = 3) -> dict[str, Any]:
+    """Search + fetch the top pages so the model can answer with citations."""
+    results = _duckduckgo_search_sync(query, max_results=max(5, max_sources))
+    sources: list[dict[str, Any]] = []
+    for item in results[:max_sources]:
+        excerpt, error = "", None
+        try:
+            excerpt = _fetch_url_sync(item["url"], max_chars=3000)
+        except Exception as exc:  # keep snippet, note the failure honestly
+            error = str(exc)[:200]
+        sources.append({
+            "n": len(sources) + 1,
+            "title": item.get("title", ""),
+            "url": item.get("url", ""),
+            "snippet": item.get("snippet", ""),
+            "excerpt": excerpt,
+            **({"fetch_error": error} if error else {}),
+        })
+    return {
+        "query": query,
+        "sources": sources,
+        "instruction": (
+            "لخّص الإجابة من المصادر دي بس، وحط مرجع [1] [2] [3] بعد كل معلومة، "
+            "وفي الآخر اكتب قائمة المصادر بالعناوين والروابط. لو المصادر ما جاوبتش قول كده بصراحة."
+        ),
+    }
+
+
+def _create_document_sync(fmt: str, title: str, content: str, rows_json: str = "") -> dict[str, Any]:
+    fmt = (fmt or "docx").strip().lower().lstrip(".")
+    if fmt in {"word"}:
+        fmt = "docx"
+    if fmt in {"excel", "xls"}:
+        fmt = "xlsx"
+    if fmt == "markdown":
+        fmt = "md"
+    if fmt == "pdf" and has_arabic((title or "") + (content or "")):
+        # Still produce the file (graceful note inside) but warn the model.
+        pass
+    data, warning = create_document_bytes(fmt, title, content, rows_json)
+    ensure_dirs()
+    out_dir = WORKSPACE_DIR / "documents"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    token = "".join(random.choices("0123456789abcdef", k=8))
+    stem = safe_filename(title or "document", fmt).rsplit(".", 1)[0]
+    name = f"{stem}-{datetime.now():%Y%m%d-%H%M%S}-{token}.{fmt}"
+    (out_dir / name).write_bytes(data)
+    rel = f"documents/{name}"
+    download_url = "/api/files/download?path=" + urllib.parse.quote(rel)
+    result: dict[str, Any] = {
+        "saved": True,
+        "path": rel,
+        "filename": name,
+        "format": fmt,
+        "bytes": len(data),
+        "download_url": download_url,
+        "markdown": f"[⬇️ تنزيل {name}]({download_url})",
+        "instruction": "انسخ سطر markdown زي ما هو في ردك عشان زرار التنزيل يظهر في الشات.",
+    }
+    if warning:
+        result["warning"] = warning
+        result["instruction"] += " ونبّه المستخدم للتحذير واعرض عليه نسخة docx للعربي."
+    return result
+
+
+
 class ToolRegistry:
     """Executes tools and exports OpenAI-compatible function schemas."""
 
@@ -330,7 +397,7 @@ class ToolRegistry:
         self.db = db
         self.settings = settings
 
-    def get_schemas(self) -> list[dict[str, Any]]:
+    def get_schemas(self, include_scheduling: bool = True) -> list[dict[str, Any]]:
         cfg = self.settings.get_all()
         schemas: list[dict[str, Any]] = [
             _fn("get_current_time", "يعيد التاريخ والوقت الحاليين على السيرفر.", {}),
@@ -432,7 +499,31 @@ class ToolRegistry:
                 {"text": {"type": "string", "description": "نص الرسالة"}},
                 ["text"],
             ),
+            _fn(
+                "create_document",
+                "إنشاء مستند قابل للتنزيل (docx ورد / xlsx إكسل / pdf / md / txt) وحفظه في workspace/documents. للعربي اختار docx دايمًا (PDF البسيط ما بيدعمش عربي). للإكسل ابعت rows_json مصفوفة صفوف أو content بصيغة CSV. في docx تقدر تستخدم عناوين # وجداول markdown.",
+                {
+                    "format": {"type": "string", "enum": ["docx", "xlsx", "pdf", "md", "txt"]},
+                    "title": {"type": "string", "description": "عنوان المستند واسم الملف"},
+                    "content": {"type": "string", "description": "نص المستند الكامل (أو CSV للإكسل)"},
+                    "rows_json": {"type": "string", "description": "للإكسل بس: JSON مصفوفة صفوف مثل [[\"الاسم\",\"العمر\"],[\"أحمد\",30]]"},
+                },
+                ["format", "title", "content"],
+            ),
         ]
+        if include_scheduling:
+            schemas.append(
+                _fn(
+                    "schedule_agent_task",
+                    "جدولة مهمة تنفّذها انت بنفسك في وقت معين (مش مجرد تذكير): لما ييجي الموعد هتتنفذ التعليمات وتوصل النتيجة إشعار + تليجرام لو مضبوط. استخدمها لما المستخدم يقول اعمل كذا بكرة/الساعة كذا.",
+                    {
+                        "title": {"type": "string", "description": "عنوان قصير للمهمة"},
+                        "prompt": {"type": "string", "description": "التعليمات الكاملة اللي هتنفذها وقتها"},
+                        "due_at": {"type": "string", "description": "الموعد بصيغة ISO مثل 2026-12-23T09:00"},
+                    },
+                    ["title", "prompt", "due_at"],
+                )
+            )
         if cfg.get("allow_web", True):
             schemas.extend(
                 [
@@ -460,6 +551,12 @@ class ToolRegistry:
                         "قراءة النص من رابط ويب عام (HTTP/HTTPS).",
                         {"url": {"type": "string", "description": "الرابط الكامل"}},
                         ["url"],
+                    ),
+                    _fn(
+                        "research_web",
+                        "بحث معمّق: بيدوّر على الويب ويفتح أول 3 صفحات ويرجع محتواها بالمصادر عشان تلخّص بإحالات [1][2][3]. استخدمها للأسئلة اللي محتاجة معلومة حديثة موثقة، بدل web_search لوحدها.",
+                        {"query": {"type": "string", "description": "سؤال أو عبارة البحث"}},
+                        ["query"],
                     ),
                 ]
             )
@@ -618,6 +715,42 @@ class ToolRegistry:
                     chat_id = cfg["telegram_allowed_ids"].split(",")[0].strip()
                 await asyncio.to_thread(send_telegram_message_sync, token, chat_id, str(arguments.get("text", "")))
                 return json.dumps({"sent": True}, ensure_ascii=False)
+
+            if name == "create_document":
+                res = await asyncio.to_thread(
+                    _create_document_sync,
+                    str(arguments.get("format", "docx")),
+                    str(arguments.get("title", "")),
+                    str(arguments.get("content", "")),
+                    str(arguments.get("rows_json", "") or ""),
+                )
+                return json.dumps(res, ensure_ascii=False)
+
+            if name == "research_web":
+                if not cfg.get("allow_web", True):
+                    return json.dumps({"error": "البحث على الويب معطّل من الإعدادات."}, ensure_ascii=False)
+                q = str(arguments.get("query", "")).strip()
+                if not q:
+                    return json.dumps({"error": "عبارة البحث فارغة."}, ensure_ascii=False)
+                res = await asyncio.to_thread(_research_web_sync, q)
+                return json.dumps(res, ensure_ascii=False)
+
+            if name == "schedule_agent_task":
+                title = str(arguments.get("title", "")).strip()
+                prompt = str(arguments.get("prompt", "")).strip()
+                due_at = str(arguments.get("due_at", "")).strip()
+                if not title or not prompt or not due_at:
+                    return json.dumps({"error": "لازم عنوان وتعليمات وموعد (due_at)."}, ensure_ascii=False)
+                try:
+                    datetime.fromisoformat(due_at)
+                except ValueError:
+                    return json.dumps({"error": "due_at لازم بصيغة ISO مثل 2026-12-23T09:00"}, ensure_ascii=False)
+                item = self.db.add_task(title, f"نفذ: {prompt}", due_at)
+                return json.dumps(
+                    {"scheduled": True, "task": item,
+                     "note": "هتنفذ لوحدها في الموعد والنتيجة هتوصل إشعار + تليجرام لو مضبوط."},
+                    ensure_ascii=False,
+                )
 
             return json.dumps({"error": f"أداة غير معروفة: {name}"}, ensure_ascii=False)
         except subprocess.TimeoutExpired:

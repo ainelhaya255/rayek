@@ -42,7 +42,14 @@ class RayekAgent:
 
 فيسبوك:
 - الربط رسمي بتوكن صفحة من الإعدادات بس؛ ما تطلبش كلمة سر ولا كوكيز أبدًا. لو التوكن مش مضبوط، اشرح خطوات Meta for Developers باختصار (موجودة في README).
-- قراءة المنشورات والتعليقات مسموحة. النشر الفعلي ممنوع إلا بعد ما تعرض النص النهائي والمستخدم يوافق صراحة في نفس المحادثة؛ قبل كده مسودة بس."""
+- قراءة المنشورات والتعليقات مسموحة. النشر الفعلي ممنوع إلا بعد ما تعرض النص النهائي والمستخدم يوافق صراحة في نفس المحادثة؛ قبل كده مسودة بس.
+
+المستندات والبحث والجدولة:
+- تقدر تعمل مستندات قابلة للتنزيل بأداة create_document: ورد docx (الأفضل للعربي، RTL مظبوط)، إكسل xlsx (ابعت rows_json)، pdf (لاتيني بس — العربي ما بيظهرش فيه، فلو المحتوى عربي اعمل docx ونبّه المستخدم)، و md/txt. بعد الأداة حط سطر الـ markdown اللي رجعته زي ما هو في ردك عشان زرار التنزيل يظهر.
+- للأسئلة اللي محتاجة معلومة حديثة موثقة استخدم research_web (بتفتح أول 3 صفحات) ولخّص بإحالات [1][2][3] وقائمة مصادر في الآخر. web_search للبحث السريع الخفيف.
+- لو المستخدم طلب تعمل حاجة في وقت جاي (بكرة، الساعة كذا) استخدم schedule_agent_task بتعليمات كاملة وموعد ISO — هتتنفذ لوحدها والنتيجة توصله إشعار + تليجرام. التذكير العادي (يفكّره بس) يبقى add_task.
+- الرد الصوتي: المستخدم يقدر يدوس 🔊 تحت أي رد منك عشان يسمعه، أو يفعّل النطق التلقائي من زرار السماعة فوق. لو سألك عن الصوت اشرحله كده.
+- حدود صريحة ما توعدش بيها: ما تقدرش تعمل فيديو، ولا تتصفح مواقع بتسجيل دخول/تضغط أزرار (متصفح تفاعلي)، ولا تبعت واتساب، ولا تقرا Gmail/تقويم — دي محتاجة حسابات وتوكنات لسه ما اتربطتش. لو اتطلبت قول كده بصراحة واعرض البديل المتاح."""
 
     def _build_system_prompt(self) -> str:
         cfg = self.settings.get_all()
@@ -79,6 +86,7 @@ class RayekAgent:
         user_text: str,
         source: str = "web",
         use_tools: bool = True,
+        allow_scheduling: bool = True,
     ) -> dict[str, Any]:
         cfg = self.settings.get_all()
         text = user_text.strip()
@@ -113,7 +121,7 @@ class RayekAgent:
         messages.append({"role": "system", "content": reminder})
         messages.append({"role": "user", "content": text})
 
-        tool_schemas = self.tools.get_schemas() if use_tools else None
+        tool_schemas = self.tools.get_schemas(include_scheduling=allow_scheduling) if use_tools else None
         tool_events: list[dict[str, Any]] = []
         max_steps = int(cfg.get("max_steps", 6))
         final_reply = ""

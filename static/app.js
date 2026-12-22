@@ -9,6 +9,7 @@
     recognition: null,
     recording: false,
     attachments: [],
+    autoSpeak: localStorage.getItem('rayek_auto_speak') === '1',
   };
 
   const $ = (id) => document.getElementById(id);
@@ -43,6 +44,8 @@
         }
         let html = escapeHtml(part);
         html = html.replace(/!\[([^\]]*)\]\(((?:https?:\/\/|\/api\/images\/)[^\s)]+)\)/g, '<img class="chat-img" src="$2" alt="$1" loading="lazy" />');
+        html = html.replace(/\[([^\]]+)\]\((\/api\/files\/download[^\s)]+)\)/g, '<button type="button" class="download-btn" data-download="$2">$1</button>');
+        html = html.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
         html = html.replace(/`([^`\n]+)`/g, '<code>$1</code>');
         html = html.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
         const paras = html.split(/\n{2,}/).filter((p) => p.trim());
@@ -51,6 +54,68 @@
       })
       .join('');
   }
+
+  // --- Voice replies (browser speechSynthesis, no server TTS) ---
+  function speakableText(text) {
+    return String(text ?? '')
+      .replace(/```[\s\S]*?```/g, ' ')
+      .replace(/!\[[^\]]*\]\([^)]+\)/g, ' ')
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+      .replace(/https?:\/\/\S+/g, ' ')
+      .replace(/[*_`#>]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 1200);
+  }
+
+  function speakText(text) {
+    if (!('speechSynthesis' in window)) { toast('المتصفح ده ما بيدعمش النطق الصوتي'); return; }
+    const clean = speakableText(text);
+    if (!clean) return;
+    if (window.speechSynthesis.speaking) { window.speechSynthesis.cancel(); return; }
+    const utter = new SpeechSynthesisUtterance(clean);
+    utter.lang = 'ar-EG';
+    const voices = window.speechSynthesis.getVoices();
+    const arabic = voices.find((v) => /^ar[-_]EG/i.test(v.lang)) || voices.find((v) => /^ar/i.test(v.lang));
+    if (arabic) utter.voice = arabic;
+    utter.rate = 1;
+    window.speechSynthesis.speak(utter);
+  }
+
+  function updateAutoSpeakBtn() {
+    const btn = $('btn-auto-speak');
+    if (!btn) return;
+    btn.textContent = state.autoSpeak ? '🔊' : '🔇';
+    btn.title = state.autoSpeak ? 'النطق التلقائي شغال — دوس عشان تقفله' : 'النطق التلقائي مقفول — دوس عشان تشغّله';
+    btn.setAttribute('aria-pressed', String(state.autoSpeak));
+  }
+
+  // --- PIN-protected document download (fetch as blob with PIN header) ---
+  async function downloadFile(url) {
+    try {
+      toast('جارٍ تجهيز الملف...', 6000);
+      const headers = {};
+      if (state.pin) headers['X-Agent-Pin'] = state.pin;
+      const res = await fetch(url, { headers });
+      if (res.status === 401) { $('pin-modal').classList.remove('hidden'); throw new Error('رمز الدخول مطلوب'); }
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const blob = await res.blob();
+      const cd = res.headers.get('Content-Disposition') || '';
+      const match = cd.match(/filename\*=UTF-8''([^;]+)|filename="?([^";]+)"?/i);
+      const name = match ? decodeURIComponent(match[1] || match[2]) : 'rayek-document';
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+      toast('اتنزّل ✅');
+    } catch (err) {
+      toast(`ما اتنزّلش: ${err.message}`, 5000);
+    }
+  }
+
 
   async function api(path, options = {}) {
     const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
@@ -232,7 +297,7 @@
     });
   }
 
-  function appendMessage(msg) {
+  function appendMessage(msg, opts = {}) {
     if (!msg || typeof msg !== 'object') msg = { role: 'assistant', content: 'وصل رد غير متوقع من رايق. حدّث الصفحة وحاول تاني.' };
     msg = { role: msg.role || 'assistant', content: msg.content ?? '', ...msg };
     const box = $('chat-messages');
@@ -252,19 +317,46 @@
       toolsHtml = `<details class="tools-used"><summary>استخدم ${msg.tool_events.length} أداة — اضغط لعرض التفاصيل</summary>${items}</details>`;
     }
 
+    // Download chips straight from tool results (even if the model
+    // forgot to paste the markdown download line).
+    let downloadsHtml = '';
+    if (Array.isArray(msg.tool_events)) {
+      const seen = new Set();
+      const chips = [];
+      for (const ev of msg.tool_events) {
+        const m = String(ev.result || '').match(/\/api\/files\/download\?path=[^"\\\s]+/);
+        if (m && !seen.has(m[0])) {
+          seen.add(m[0]);
+          if (!String(msg.content || '').includes(m[0])) {
+            chips.push(`<button type="button" class="download-btn" data-download="${escapeHtml(m[0])}">⬇️ تنزيل المستند</button>`);
+          }
+        }
+      }
+      if (chips.length) downloadsHtml = `<div class="download-row">${chips.join('')}</div>`;
+    }
+
+    const speakBtn = msg.role === 'assistant'
+      ? '<button type="button" class="speak-btn" title="اسمع الرد صوت" aria-label="اسمع الرد صوت">🔊</button>'
+      : '';
     const meta =
-      msg.role === 'assistant' && msg.model
-        ? `<div class="msg-meta"><span>${escapeHtml(msg.provider || '')}</span><span>${escapeHtml(msg.model)}</span></div>`
+      msg.role === 'assistant'
+        ? `<div class="msg-meta">${speakBtn}${msg.model ? `<span>${escapeHtml(msg.provider || '')}</span><span>${escapeHtml(msg.model)}</span>` : ''}</div>`
         : '';
 
-    wrap.innerHTML = `${toolsHtml}<div class="msg-bubble">${renderMarkdown(msg.content)}</div>${meta}`;
+    wrap.innerHTML = `${toolsHtml}<div class="msg-bubble">${renderMarkdown(msg.content)}</div>${downloadsHtml}${meta}`;
     wrap.querySelectorAll('.copy-code-btn').forEach((b) => {
       b.addEventListener('click', () => {
         navigator.clipboard?.writeText(decodeURIComponent(b.dataset.copy)).then(() => toast('تم نسخ الكود'));
       });
     });
+    wrap.querySelectorAll('[data-download]').forEach((b) => {
+      b.addEventListener('click', () => downloadFile(b.dataset.download));
+    });
+    const speak = wrap.querySelector('.speak-btn');
+    if (speak) speak.addEventListener('click', () => speakText(msg.content));
     box.appendChild(wrap);
     box.scrollTop = box.scrollHeight;
+    if (opts.speak && state.autoSpeak && msg.role === 'assistant') speakText(msg.content);
   }
 
   async function loadConversation(cid) {
@@ -359,7 +451,7 @@
       }
       state.conversationId = res.conversation_id;
       localStorage.setItem('rayek_conv_id', res.conversation_id);
-      appendMessage(res.message);
+      appendMessage(res.message, { speak: true });
     } catch (err) {
       typing.remove();
       appendMessage({ role: 'assistant', content: `حدث خطأ: ${err.message}` });
@@ -645,6 +737,15 @@
     $('btn-close-drawer').addEventListener('click', () => $('conv-drawer').classList.add('hidden'));
     $('btn-drawer-new').addEventListener('click', startNewChat);
     $('btn-new-chat').addEventListener('click', startNewChat);
+    updateAutoSpeakBtn();
+    $('btn-auto-speak')?.addEventListener('click', () => {
+      state.autoSpeak = !state.autoSpeak;
+      localStorage.setItem('rayek_auto_speak', state.autoSpeak ? '1' : '0');
+      updateAutoSpeakBtn();
+      if (!state.autoSpeak && 'speechSynthesis' in window) window.speechSynthesis.cancel();
+      toast(state.autoSpeak ? '🔊 النطق التلقائي اشتغل' : '🔇 النطق التلقائي اتقفل');
+    });
+    if ('speechSynthesis' in window) window.speechSynthesis.getVoices();
 
     $('btn-quick-model').addEventListener('click', () => {
       renderQuickPresets();
