@@ -4,12 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import io
 import json
 import re
 import secrets
-import zipfile
-import xml.etree.ElementTree as ET
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -19,6 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .agent import RayekAgent
+from .attachments import extract_text as _extract_text
 from .config import STATIC_DIR, WORKSPACE_DIR, SettingsManager, ensure_dirs
 from .db import Database
 from .providers import LLMClient
@@ -249,32 +247,6 @@ async def list_provider_models(
 ALLOWED_UPLOAD_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".pdf", ".docx", ".xlsx", ".txt", ".md", ".csv", ".json"}
 MAX_UPLOAD_BYTES = 15 * 1024 * 1024
 
-
-def _extract_text(name: str, raw: bytes) -> str:
-    ext = "." + name.rsplit(".", 1)[-1].lower() if "." in name else ""
-    try:
-        if ext in {".txt", ".md", ".csv", ".json"}:
-            return raw.decode("utf-8", errors="replace")
-        if ext == ".pdf":
-            try:
-                from pypdf import PdfReader
-            except ImportError:
-                return ""
-            return "\n".join((pg.extract_text() or "") for pg in PdfReader(io.BytesIO(raw)).pages)
-        if ext in {".docx", ".xlsx"}:
-            zf = zipfile.ZipFile(io.BytesIO(raw))
-            parts = []
-            names = ["word/document.xml"] if ext == ".docx" else [n for n in zf.namelist() if n in ("xl/sharedStrings.xml",) or n.startswith("xl/worksheets/")]
-            for n in names:
-                if n not in zf.namelist():
-                    continue
-                root = ET.fromstring(zf.read(n))
-                texts = [t.text for t in root.iter() if t.tag.endswith("}t") or t.tag.endswith("}v")]
-                parts.append(" ".join(x for x in texts if x))
-            return "\n".join(parts)
-    except Exception:
-        return ""
-    return ""
 
 
 @app.post("/api/upload", dependencies=[Depends(verify_pin)])
