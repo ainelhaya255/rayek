@@ -345,7 +345,7 @@ def test_new_tool_schemas():
         db = Database(Path(tmp) / "rayek.db")
         tools = ToolRegistry(db, sm)
         names = {s["function"]["name"] for s in tools.get_schemas()}
-        assert {"create_document", "research_web", "schedule_agent_task"} <= names
+        assert {"create_document", "research_web", "schedule_agent_task", "browse_website", "submit_website_form"} <= names
         names_no_sched = {s["function"]["name"] for s in tools.get_schemas(include_scheduling=False)}
         assert "schedule_agent_task" not in names_no_sched
         # schedule_agent_task tool round-trip
@@ -356,6 +356,61 @@ def test_new_tool_schemas():
         assert data["scheduled"] and data["task"]["notes"].startswith("نفذ:")
 
 
+def test_website_tools_and_ssrf():
+    from app import website as web
+
+    # SSRF guard: internal targets blocked before any fetch.
+    for bad in ("http://localhost/admin", "http://127.0.0.1/", "http://10.0.0.5/",
+                "http://192.168.1.1/", "http://[::1]/", "ftp://example.com/", "http://169.254.169.254/"):
+        try:
+            web.validate_public_url(bad)
+            raise AssertionError(f"SSRF guard let through: {bad}")
+        except ValueError:
+            pass
+
+    html = """<html><head><title>موقع تجريبي</title></head><body>
+    <h1>أهلاً</h1><p>نص الصفحة</p><a href="/about">من نحن</a>
+    <form action="/search" method="get"><input name="q" placeholder="ابحث"><input type="submit" value="بحث"></form>
+    <form action="/login" method="post"><input name="username"><input type="password" name="password">
+    <input type="hidden" name="csrf" value="tok123"></form>
+    <form action="/order" method="post"><input name="item"><select name="qty"><option value="1">1</option></select></form>
+    </body></html>"""
+    parsed = web.parse_page(html, "https://example.com/")
+    assert parsed["title"] == "موقع تجريبي" and "نص الصفحة" in parsed["text"]
+    assert parsed["links"][0]["url"] == "https://example.com/about"
+    assert len(parsed["forms"]) == 3
+    assert parsed["forms"][0]["method"] == "GET"
+    assert any(f["type"] == "password" for f in parsed["forms"][1]["fields"])
+
+    # Mocked fetch: GET search auto-submits; POST needs confirmation; login
+    # refuses chat credentials and demands env vars.
+    calls = []
+    orig_fetch = web.fetch_page
+    def fake_fetch(url, method="GET", form_data=None, timeout=20):
+        calls.append((url, method, dict(form_data or {})))
+        if method == "GET" and url == "https://example.com/":
+            return {"status": 200, "final_url": url, "content_type": "text/html", "body": html}
+        return {"status": 200, "final_url": url, "content_type": "text/html",
+                "body": "<html><head><title>نتيجة</title></head><body>تمام</body></html>"}
+    web.fetch_page = fake_fetch
+    try:
+        res = web.submit_form_sync("https://example.com/", 0, {"q": "السويس"})
+        assert res["submitted"] and calls[-1][1] == "GET" and calls[-1][2]["q"] == "السويس"
+
+        res = web.submit_form_sync("https://example.com/", 2, {"item": "حاجة"})
+        assert res["needs_confirmation"] and res["preview"]["method"] == "POST"
+        res = web.submit_form_sync("https://example.com/", 2, {"item": "حاجة"}, confirmed=True)
+        assert res["submitted"] and calls[-1][1] == "POST"
+
+        import os
+        os.environ.pop("RAYEK_SITE_USERNAME", None); os.environ.pop("RAYEK_SITE_PASSWORD", None)
+        res = web.submit_form_sync("https://example.com/", 1, {"username": "x", "password": "from-chat"}, confirmed=True)
+        assert res["needs_credentials"]
+        assert all("from-chat" not in str(c) for c in calls)  # chat password never sent
+    finally:
+        web.fetch_page = orig_fetch
+
+
 if __name__ == "__main__":
     test_settings_and_masking()
     test_workspace_sandbox()
@@ -364,5 +419,6 @@ if __name__ == "__main__":
     test_research_web_mocked()
     test_scheduled_agent_task_execution()
     test_new_tool_schemas()
+    test_website_tools_and_ssrf()
     test_api_endpoints_and_pin()
     print("ALL RAYEK TESTS PASSED")

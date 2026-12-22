@@ -20,6 +20,7 @@ from typing import Any
 
 from .config import WORKSPACE_DIR, SettingsManager, ensure_dirs
 from .documents import create_document_bytes, has_arabic, safe_filename
+from .website import browse_website_sync, submit_form_sync, validate_public_url
 from .db import Database
 
 SAFE_OPS = {
@@ -111,9 +112,7 @@ def _duckduckgo_search_sync(query: str, max_results: int = 5) -> list[dict[str, 
 
 
 def _fetch_url_sync(url: str, max_chars: int = 4000) -> str:
-    parsed = urllib.parse.urlparse(url.strip())
-    if parsed.scheme not in {"http", "https"}:
-        raise ValueError("يُسمح فقط بروابط http أو https.")
+    url = validate_public_url(url)
     req = urllib.request.Request(
         url,
         headers={"User-Agent": "Mozilla/5.0 RayekAgent/1.0"},
@@ -558,6 +557,23 @@ class ToolRegistry:
                         {"query": {"type": "string", "description": "سؤال أو عبارة البحث"}},
                         ["query"],
                     ),
+                    _fn(
+                        "browse_website",
+                        "فتح موقع/صفحة حقيقية وقراءتها: العنوان، النص، اللينكات، والفورمات (حقولها وطريقتها). استخدمها لما المستخدم يديلك موقع يشتغل عليه، واتبع اللينكات بنفس الأداة. مواقع JavaScript/CAPTCHA ممكن ما تطلعش محتوى كامل.",
+                        {"url": {"type": "string", "description": "رابط الصفحة الكامل https://..."}},
+                        ["url"],
+                    ),
+                    _fn(
+                        "submit_website_form",
+                        "تعبئة وإرسال فورم من صفحة (بحث داخل الموقع، إرسال بيانات...). فورمات GET (بحث) بتتبعت على طول. أي POST أو تسجيل دخول أو شراء/إرسال/حذف لازم موافقة صريحة من المستخدم في الشات الأول: نادِ من غير confirmed هترجع معاينة، اعرضها، وبعد موافقته نادِ بـ confirmed=true. كلمات السر ما بتتبعتش في الشات أبدًا (من متغيرات البيئة بس).",
+                        {
+                            "url": {"type": "string", "description": "رابط الصفحة اللي فيها الفورم"},
+                            "form_index": {"type": "integer", "description": "رقم الفورم من browse_website (افتراضي 0)"},
+                            "fields_json": {"type": "string", "description": "JSON بالحقول، مثال: {\"q\": \"السويس\"}"},
+                            "confirmed": {"type": "boolean", "description": "true بس بعد موافقة المستخدم الصريحة على المعاينة"},
+                        },
+                        ["url"],
+                    ),
                 ]
             )
         if cfg.get("allow_shell", True):
@@ -751,6 +767,29 @@ class ToolRegistry:
                      "note": "هتنفذ لوحدها في الموعد والنتيجة هتوصل إشعار + تليجرام لو مضبوط."},
                     ensure_ascii=False,
                 )
+
+            if name == "browse_website":
+                if not cfg.get("allow_web", True):
+                    return json.dumps({"error": "الوصول للويب معطّل من الإعدادات."}, ensure_ascii=False)
+                res = await asyncio.to_thread(browse_website_sync, str(arguments.get("url", "")))
+                return json.dumps(res, ensure_ascii=False)
+
+            if name == "submit_website_form":
+                if not cfg.get("allow_web", True):
+                    return json.dumps({"error": "الوصول للويب معطّل من الإعدادات."}, ensure_ascii=False)
+                raw_fields = arguments.get("fields_json", "{}")
+                try:
+                    fields = json.loads(raw_fields) if isinstance(raw_fields, str) and raw_fields.strip() else (raw_fields if isinstance(raw_fields, dict) else {})
+                except json.JSONDecodeError:
+                    return json.dumps({"error": "fields_json لازم JSON سليم مثل {\"q\": \"بحث\"}"}, ensure_ascii=False)
+                res = await asyncio.to_thread(
+                    submit_form_sync,
+                    str(arguments.get("url", "")),
+                    int(arguments.get("form_index", 0) or 0),
+                    fields,
+                    bool(arguments.get("confirmed")),
+                )
+                return json.dumps(res, ensure_ascii=False)
 
             return json.dumps({"error": f"أداة غير معروفة: {name}"}, ensure_ascii=False)
         except subprocess.TimeoutExpired:
