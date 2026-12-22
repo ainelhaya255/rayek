@@ -61,7 +61,10 @@
             </span>
             <span id="active-provider-badge" class="mode-badge">محلي</span>
           </label>
+          <div id="attach-chips" class="attach-chips hidden"></div>
           <form id="chat-form" class="composer">
+            <input id="file-input" type="file" multiple accept="image/*,.pdf,.docx,.xlsx,.txt,.md,.csv,.json" hidden />
+            <button id="btn-attach" class="icon-btn" type="button" aria-label="إرفاق ملف" title="ارفع ملف أو صورة">📎</button>
             <button id="btn-voice" class="icon-btn voice-btn" type="button" aria-label="إدخال صوتي" title="تكلّم">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8" stroke-linecap="round"/></svg>
             </button>

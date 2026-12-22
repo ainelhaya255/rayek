@@ -8,6 +8,7 @@
     busy: false,
     recognition: null,
     recording: false,
+    attachments: [],
   };
 
   const $ = (id) => document.getElementById(id);
@@ -292,18 +293,49 @@
     $('conv-drawer').classList.add('hidden');
   }
 
+  function renderAttachChips() {
+    const box = $('attach-chips');
+    if (!state.attachments.length) { box.classList.add('hidden'); box.innerHTML = ''; return; }
+    box.classList.remove('hidden');
+    box.innerHTML = state.attachments.map((a, i) => `<span class="attach-chip">📎 ${escapeHtml(a.name)} <button type="button" data-rm="${i}" aria-label="شيل الملف">✕</button></span>`).join('');
+    box.querySelectorAll('[data-rm]').forEach((b) => b.addEventListener('click', () => { state.attachments.splice(Number(b.dataset.rm), 1); renderAttachChips(); }));
+  }
+
+  async function handleFiles(files) {
+    for (const file of [...files].slice(0, 5)) {
+      if (file.size > 15 * 1024 * 1024) { toast(`«${file.name}» أكبر من 15 ميجا`); continue; }
+      toast(`جارٍ رفع «${file.name}»...`, 8000);
+      try {
+        const b64 = await new Promise((resolve, reject) => {
+          const r = new FileReader();
+          r.onload = () => resolve(String(r.result).split(',')[1] || '');
+          r.onerror = reject;
+          r.readAsDataURL(file);
+        });
+        const res = await api('/api/upload', { method: 'POST', body: JSON.stringify({ filename: file.name, content_base64: b64 }) });
+        state.attachments.push(res);
+        renderAttachChips();
+        toast(`اترفع «${file.name}» ✅ اكتب سؤالك ودوس إرسال`);
+      } catch (err) { toast(`ما اترفعش «${file.name}»: ${err.message}`, 5000); }
+    }
+  }
+
   async function sendChat() {
     if (state.busy) return;
     const input = $('chat-input');
     const text = input.value.trim();
-    if (!text) return;
+    if (!text && !state.attachments.length) return;
+    const attachments = state.attachments.map((a) => a.path);
+    const attachLabel = state.attachments.length ? ` 📎 ${state.attachments.map((a) => a.name).join('، ')}` : '';
+    state.attachments = [];
+    renderAttachChips();
 
     input.value = '';
     input.style.height = 'auto';
     state.busy = true;
     $('btn-send').disabled = true;
 
-    appendMessage({ role: 'user', content: text });
+    appendMessage({ role: 'user', content: (text || 'لخّص الملف المرفق') + attachLabel });
 
     const typing = document.createElement('div');
     typing.className = 'msg assistant';
@@ -317,6 +349,7 @@
         body: JSON.stringify({
           conversation_id: state.conversationId,
           message: text,
+          attachments,
           use_tools: $('chk-use-tools').checked,
         }),
       });
@@ -638,6 +671,8 @@
       }
     });
     $('btn-voice').addEventListener('click', toggleVoice);
+    $('btn-attach').addEventListener('click', () => $('file-input').click());
+    $('file-input').addEventListener('change', (e) => { handleFiles(e.target.files); e.target.value = ''; });
 
     // Files & Shell
     $('btn-refresh-files').addEventListener('click', () => loadFiles(state.currentPath));

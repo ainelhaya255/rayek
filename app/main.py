@@ -3,7 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import io
 import json
+import re
+import secrets
+import zipfile
+import xml.etree.ElementTree as ET
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -68,8 +74,14 @@ def verify_pin(x_agent_pin: str | None = Header(default=None)) -> None:
 
 class ChatRequest(BaseModel):
     conversation_id: str | None = None
-    message: str = Field(..., min_length=1, max_length=16000)
+    message: str = Field(default="", max_length=16000)
     use_tools: bool = True
+    attachments: list[str] = Field(default_factory=list, max_length=5)
+
+
+class UploadRequest(BaseModel):
+    filename: str = Field(..., min_length=1, max_length=200)
+    content_base64: str = Field(..., min_length=1, max_length=22_000_000)
 
 
 class MemoryRequest(BaseModel):
@@ -184,6 +196,60 @@ async def list_provider_models(
     return {"models": models}
 
 
+
+# --- File Uploads (chat attachments) ---
+ALLOWED_UPLOAD_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".pdf", ".docx", ".xlsx", ".txt", ".md", ".csv", ".json"}
+MAX_UPLOAD_BYTES = 15 * 1024 * 1024
+
+
+def _extract_text(name: str, raw: bytes) -> str:
+    ext = "." + name.rsplit(".", 1)[-1].lower() if "." in name else ""
+    try:
+        if ext in {".txt", ".md", ".csv", ".json"}:
+            return raw.decode("utf-8", errors="replace")
+        if ext == ".pdf":
+            try:
+                from pypdf import PdfReader
+            except ImportError:
+                return ""
+            return "\n".join((pg.extract_text() or "") for pg in PdfReader(io.BytesIO(raw)).pages)
+        if ext in {".docx", ".xlsx"}:
+            zf = zipfile.ZipFile(io.BytesIO(raw))
+            parts = []
+            names = ["word/document.xml"] if ext == ".docx" else [n for n in zf.namelist() if n in ("xl/sharedStrings.xml",) or n.startswith("xl/worksheets/")]
+            for n in names:
+                if n not in zf.namelist():
+                    continue
+                root = ET.fromstring(zf.read(n))
+                texts = [t.text for t in root.iter() if t.tag.endswith("}t") or t.tag.endswith("}v")]
+                parts.append(" ".join(x for x in texts if x))
+            return "\n".join(parts)
+    except Exception:
+        return ""
+    return ""
+
+
+@app.post("/api/upload", dependencies=[Depends(verify_pin)])
+async def upload_file(req: UploadRequest) -> dict[str, Any]:
+    safe = re.sub(r"[^\w.\- ]+", "_", req.filename, flags=re.UNICODE).strip() or "file"
+    ext = "." + safe.rsplit(".", 1)[-1].lower() if "." in safe else ""
+    if ext not in ALLOWED_UPLOAD_EXTS:
+        raise HTTPException(status_code=400, detail="نوع الملف ده مش مدعوم. المدعوم: صور، PDF، Word، Excel، نص.")
+    try:
+        raw = base64.b64decode(req.content_base64, validate=True)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="الملف ما وصلش سليم، حاول تاني.") from exc
+    if len(raw) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=400, detail="الملف أكبر من 15 ميجا.")
+    folder = WORKSPACE_DIR / "uploads"
+    folder.mkdir(parents=True, exist_ok=True)
+    stored = f"{secrets.token_hex(4)}-{safe}"
+    (folder / stored).write_bytes(raw)
+    text = _extract_text(safe, raw)[:60000]
+    if text.strip():
+        (folder / (stored + ".txt")).write_text(text, encoding="utf-8")
+    return {"path": f"uploads/{stored}", "name": safe, "size": len(raw), "text_extracted": bool(text.strip())}
+
 # --- Conversations & Chat ---
 
 @app.get("/api/conversations", dependencies=[Depends(verify_pin)])
@@ -208,8 +274,28 @@ async def delete_conversation(conv_id: str) -> dict[str, Any]:
 
 @app.post("/api/chat", dependencies=[Depends(verify_pin)])
 async def chat(req: ChatRequest) -> dict[str, Any]:
-    cid = req.conversation_id or db.create_conversation(title=req.message[:48])["id"]
-    return await agent.run(cid, req.message, source="web", use_tools=req.use_tools)
+    message = req.message.strip()
+    notes = []
+    for rel in req.attachments:
+        try:
+            target = resolve_workspace_path(rel)
+        except ValueError:
+            continue
+        if not target.is_file() or "uploads" not in target.parts:
+            continue
+        sidecar = target.with_name(target.name + ".txt")
+        if sidecar.is_file():
+            notes.append(f"[ملف مرفق: {target.name}]\n{sidecar.read_text(encoding='utf-8', errors='replace')[:12000]}")
+        elif target.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp", ".gif"}:
+            notes.append(f"[صورة مرفقة محفوظة في {rel} — لو الموديل ما يقدرش يشوف الصور قول كده بصراحة واطلب وصفها]")
+        else:
+            notes.append(f"[ملف مرفق: {target.name} محفوظ في {rel} — ما قدرناش نستخرج نصه]")
+    if notes:
+        message = (message or "لخّص الملف المرفق وقولي أهم ما فيه") + "\n\n" + "\n\n".join(notes)
+    if not message:
+        raise HTTPException(status_code=400, detail="اكتب رسالة أو ارفع ملف.")
+    cid = req.conversation_id or db.create_conversation(title=message[:48])["id"]
+    return await agent.run(cid, message, source="web", use_tools=req.use_tools)
 
 
 # --- Memories ---
