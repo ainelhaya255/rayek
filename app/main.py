@@ -13,7 +13,7 @@ import xml.etree.ElementTree as ET
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -62,6 +62,18 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="Rayek (رايق)", version="1.0.0", lifespan=lifespan)
+
+NO_CACHE_PATHS = {"/", "/sw.js", "/manifest.json", "/static/app.js", "/static/styles.css", "/static/index.html"}
+
+@app.middleware("http")
+async def no_cache_shell(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path in NO_CACHE_PATHS:
+        response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["Expires"] = "0"
+    return response
+
 
 
 def verify_pin(x_agent_pin: str | None = Header(default=None)) -> None:
