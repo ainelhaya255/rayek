@@ -305,7 +305,10 @@ async def chat(req: ChatRequest) -> dict[str, Any]:
             continue
         sidecar = target.with_name(target.name + ".txt")
         if sidecar.is_file():
-            notes.append(f"[ملف مرفق: {target.name}]\n{sidecar.read_text(encoding='utf-8', errors='replace')[:12000]}")
+            notes.append(
+                f"[ملف مرفق: {target.name} | محفوظ: {rel} | نصه المستخرج: {rel}.txt]\n"
+                f"{sidecar.read_text(encoding='utf-8', errors='replace')[:12000]}"
+            )
         elif target.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp", ".gif"}:
             notes.append(f"[صورة مرفقة محفوظة في {rel} — لو الموديل ما يقدرش يشوف الصور قول كده بصراحة واطلب وصفها]")
         else:

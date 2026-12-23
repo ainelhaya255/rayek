@@ -3,12 +3,58 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from .config import SettingsManager
 from .db import Database
 from .providers import LLMClient, ProviderError
 from .tools import ToolRegistry
+
+# Weak fallback models sometimes write tool calls as plain text instead of
+# native tool_calls. That markup must never reach the user.
+_TOOL_MARKUP_PATTERNS = [
+    re.compile(r"<tool-use>.*?</tool-use>", re.DOTALL | re.IGNORECASE),
+    re.compile(r"<tool_call>.*?</tool_call>", re.DOTALL | re.IGNORECASE),
+    re.compile(r"<function=.*?</function>", re.DOTALL | re.IGNORECASE),
+    re.compile(r"I called the tool for tool call id\s*\"[^\"]*\"\s*it yielded:\s*\{.*?\}\s*", re.DOTALL),
+    re.compile(r"\{\s*\"tool_call\"\s*:.*?\}\s*(?=\{|$)", re.DOTALL),
+    re.compile(r"</?tool-use>|</?tool_call>", re.IGNORECASE),
+]
+
+
+def clean_reply_text(text: str) -> str:
+    """Strip leaked tool markup / tool-call ids from a model reply."""
+    cleaned = text or ""
+    for pattern in _TOOL_MARKUP_PATTERNS:
+        cleaned = pattern.sub("", cleaned)
+    cleaned = re.sub(r"\bfc_[0-9a-fA-F-]{8,}\b", "", cleaned)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+    return cleaned.strip()
+
+
+def has_tool_markup(text: str) -> bool:
+    return bool(text) and clean_reply_text(text) != text.strip()
+
+
+_ATTACHMENT_MARKERS = ("[ملف مرفق:", "[تفريغ التسجيل الصوتي المرفق:", "[صورة مرفقة")
+
+
+def last_attachment_context(messages: list[dict[str, Any]]) -> str:
+    """Extracted text of the most recent attachment in this conversation.
+
+    Follow-ups like «حلل الملف» must be answered from this text directly;
+    weak models otherwise ignore history and invent a read_file path.
+    """
+    for m in reversed(messages):
+        if m.get("role") != "user":
+            continue
+        content = str(m.get("content") or "")
+        starts = [content.find(marker) for marker in _ATTACHMENT_MARKERS]
+        starts = [s for s in starts if s >= 0]
+        if starts:
+            return content[min(starts):][:12000]
+    return ""
 
 
 class RayekAgent:
@@ -50,6 +96,7 @@ class RayekAgent:
 - لو المستخدم طلب تعمل حاجة في وقت جاي (بكرة، الساعة كذا) استخدم schedule_agent_task بتعليمات كاملة وموعد ISO — هتتنفذ لوحدها والنتيجة توصله إشعار + تليجرام. التذكير العادي (يفكّره بس) يبقى add_task.
 - الرد الصوتي: المستخدم يقدر يدوس 🔊 تحت أي رد منك عشان يسمعه، أو يفعّل النطق التلقائي من زرار السماعة فوق. لو سألك عن الصوت اشرحله كده.
 - الشغل على المواقع: لو المستخدم ادالك موقع، افتحه بـ browse_website (نص + لينكات + فورمات)، اتبع اللينكات بنفس الأداة، وابحث/عبّي فورمات بـ submit_website_form. فورمات البحث GET بتتبعت على طول؛ أي POST/تسجيل دخول/شراء/إرسال/حذف لازم تعرض معاينة وتاخد موافقة صريحة في الشات الأول وبعدها confirmed=true. ما تطلبش كلمة سر في الشات أبدًا — بيانات الدخول من متغيرات بيئة السيرفر بس.
+- المرفقات: نص آخر ملف/تسجيل مرفق بيوصلك جاهز في المحادثة. لو المستخدم قال «حلل الملف» أو «لخّصه» أو سأل عنه، جاوب من النص المرفق مباشرة — ما تناديش read_file باسم الملف الأصلي وما تقولش الملف مش موجود. ممنوع نهائيًا تكتب في ردك أي markup أدوات زي <tool-use> أو tool_call أو أرقام نداءات؛ الأدوات بتتنادى داخليًا بس والرد للمستخدم نص نضيف.
 - حدود صريحة ما توعدش بيها: ما تقدرش تعمل فيديو، ولا تشغّل JavaScript في الصفحات (مواقع JS تقيلة/CAPTCHA/تسجيل دخول معقّد ممكن ما تشتغلش ومحتاجة متصفح حقيقي لاحقًا)، ولا تبعت واتساب، ولا تقرا Gmail/تقويم — دي محتاجة حسابات وتوكنات لسه ما اتربطتش. لو اتطلبت قول كده بصراحة واعرض البديل المتاح."""
 
     def _build_system_prompt(self) -> str:
@@ -120,12 +167,29 @@ class RayekAgent:
                 "من غير طلب توضيح."
             )
         messages.append({"role": "system", "content": reminder})
+        # Pin the last attachment right before the user turn (unless this
+        # very message is the attachment) so follow-ups analyze it instead
+        # of hallucinating a file path.
+        if not any(marker in text for marker in _ATTACHMENT_MARKERS):
+            attachment = last_attachment_context(existing_msgs)
+            if attachment:
+                messages.append(
+                    {
+                        "role": "system",
+                        "content": (
+                            "آخر مرفق في المحادثة دي نصه الكامل هنا. لو سؤال المستخدم عن الملف/التسجيل "
+                            "(حلل، لخّص، ايه اللي فيه...) جاوب من النص ده مباشرة، من غير read_file "
+                            "ومن غير ما تقول الملف مش موجود:\n" + attachment
+                        ),
+                    }
+                )
         messages.append({"role": "user", "content": text})
 
         tool_schemas = self.tools.get_schemas(include_scheduling=allow_scheduling) if use_tools else None
         tool_events: list[dict[str, Any]] = []
         max_steps = int(cfg.get("max_steps", 6))
         final_reply = ""
+        markup_retry_done = False
 
         try:
             for _ in range(max_steps):
@@ -138,17 +202,33 @@ class RayekAgent:
                 content = msg.get("content") if isinstance(msg.get("content"), str) else ""
 
                 if not tool_calls:
-                    final_reply = content.strip() or "تم التنفيذ."
-                    note = resp.get("_rayek_fallback") if isinstance(resp, dict) else None
-                    if note:
-                        final_reply += f"\n\n_({note})_"
+                    cleaned = clean_reply_text(content)
+                    if not cleaned and has_tool_markup(content) and not markup_retry_done:
+                        # Model wrote a tool call as text; ask once for a
+                        # plain final answer instead of showing the markup.
+                        markup_retry_done = True
+                        messages.append(
+                            {
+                                "role": "system",
+                                "content": (
+                                    "ردك اللي فات كان markup أدوات ومش هيوصل للمستخدم. "
+                                    "رد دلوقتي بنص نهائي نضيف بالعامية المصرية من غير أي "
+                                    "<tool-use> أو tool_call أو أرقام نداءات، واستخدم المعلومات "
+                                    "اللي عندك في المحادثة (ومنها نص آخر مرفق لو السؤال عنه)."
+                                ),
+                            }
+                        )
+                        continue
+                    # Fallback-model details stay internal; the user just
+                    # gets the answer (no model names / pressure notes).
+                    final_reply = cleaned or "معلش يا درش، الرد اتلخبط مني. اسألني تاني وأنا أجاوبك على طول."
                     break
 
                 # Preserve assistant tool_call turn
                 messages.append(
                     {
                         "role": "assistant",
-                        "content": content,
+                        "content": clean_reply_text(content),
                         "tool_calls": tool_calls,
                     }
                 )

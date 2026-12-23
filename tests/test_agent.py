@@ -16,7 +16,7 @@ import urllib.error
 import urllib.request
 
 from app import config
-from app.agent import RayekAgent
+from app.agent import RayekAgent, clean_reply_text, last_attachment_context
 from app.config import SettingsManager
 from app.db import Database
 from app.tools import ToolRegistry, resolve_workspace_path
@@ -411,6 +411,76 @@ def test_website_tools_and_ssrf():
         web.fetch_page = orig_fetch
 
 
+def test_tool_markup_stripped_and_attachment_followup():
+    # Exact leak shape seen on Telegram 2026-12-23 (weak fallback model).
+    leaked = (
+        'I called the tool for tool call id "fc_13096749-9ccb-4fd6-aa4c-85a3a6de1034"'
+        'it yielded: {"error": "الملف مش موجود."}'
+        '<tool-use>{"tool_call":{"name":"read_file"}}</tool-use>'
+        '<tool-use> {"tool_call": {"parameters": {"path":"ملف تجربة رايق.pdf"}}}</tool-use>'
+    )
+    assert clean_reply_text(leaked) == ""
+    assert clean_reply_text("تمام يا درش <tool-use>{}</tool-use> خلصت") == "تمام يا درش  خلصت"
+
+    history = [
+        {"role": "user", "content": "لخّص الملف\n\n[ملف مرفق: ملف تجربة رايق.pdf | محفوظ: uploads/ab12-ملف تجربة رايق.pdf]\nQAHWA-SABAH"},
+        {"role": "assistant", "content": "QAHWA-SABAH"},
+    ]
+    ctx = last_attachment_context(history)
+    assert "QAHWA-SABAH" in ctx and "uploads/ab12-" in ctx
+
+    # Follow-up run: attachment text is pinned before the user turn, a
+    # markup-only reply is retried, and no fallback note leaks.
+    class MarkupThenAnswerLLM:
+        def __init__(self):
+            self.calls = 0
+            self.seen = []
+
+        async def chat_completion(self, messages, tools=None, override=None):
+            self.calls += 1
+            self.seen.append(messages)
+            if self.calls == 1:
+                return {"choices": [{"message": {"role": "assistant", "content": leaked}}],
+                        "_rayek_fallback": "الموديل x كان مضغوط، كمّلت بـ y."}
+            return {"choices": [{"message": {"role": "assistant",
+                                              "content": "الملف فيه الكلمة السرية QAHWA-SABAH يا درش."}}],
+                    "_rayek_fallback": "الموديل x كان مضغوط، كمّلت بـ y."}
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        sm = SettingsManager(tmp_path / "settings.json")
+        db = Database(tmp_path / "rayek.db")
+        agent = RayekAgent(db, sm, MarkupThenAnswerLLM(), ToolRegistry(db, sm))
+        db.ensure_conversation("tg_test", title="t", source="telegram")
+        db.add_message("tg_test", "user", history[0]["content"])
+        db.add_message("tg_test", "assistant", "QAHWA-SABAH")
+        res = asyncio.run(agent.run("tg_test", "حلل الملف", source="telegram"))
+        content = res["message"]["content"]
+        assert "QAHWA-SABAH" in content
+        assert "tool-use" not in content and "fc_" not in content
+        assert "مضغوط" not in content  # fallback details hidden
+        first_call = agent.llm.seen[0]
+        assert any("آخر مرفق" in str(m.get("content")) and "QAHWA-SABAH" in str(m.get("content"))
+                   for m in first_call if m["role"] == "system")
+
+
+def test_read_file_resolves_upload_by_original_name():
+    from app.tools import resolve_readable_file
+
+    uploads = config.WORKSPACE_DIR / "uploads"
+    uploads.mkdir(parents=True, exist_ok=True)
+    stored = uploads / "zz99-ملف تجربة رايق.pdf"
+    sidecar = uploads / "zz99-ملف تجربة رايق.pdf.txt"
+    stored.write_bytes(b"%PDF-fake")
+    sidecar.write_text("QAHWA-SABAH", encoding="utf-8")
+    try:
+        assert resolve_readable_file("ملف تجربة رايق.pdf") == sidecar.resolve()
+        assert resolve_readable_file("uploads/zz99-ملف تجربة رايق.pdf") == stored.resolve()
+    finally:
+        stored.unlink(missing_ok=True)
+        sidecar.unlink(missing_ok=True)
+
+
 if __name__ == "__main__":
     test_settings_and_masking()
     test_workspace_sandbox()
@@ -420,5 +490,7 @@ if __name__ == "__main__":
     test_scheduled_agent_task_execution()
     test_new_tool_schemas()
     test_website_tools_and_ssrf()
+    test_tool_markup_stripped_and_attachment_followup()
+    test_read_file_resolves_upload_by_original_name()
     test_api_endpoints_and_pin()
     print("ALL RAYEK TESTS PASSED")

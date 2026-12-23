@@ -47,6 +47,40 @@ def resolve_workspace_path(rel_path: str) -> Path:
     return target
 
 
+def resolve_readable_file(rel_path: str) -> Path:
+    """resolve_workspace_path + upload lookup by original filename.
+
+    Uploads are stored as uploads/<hex>-<original name>; models often ask
+    read_file for the original (e.g. Arabic) name alone. Match that name
+    against stored uploads, preferring the extracted .txt sidecar for
+    binary documents so the model gets readable text.
+    """
+    target = resolve_workspace_path(rel_path)
+    if target.is_file():
+        return target
+    wanted = Path((rel_path or "").strip()).name
+    if not wanted:
+        return target
+    uploads = WORKSPACE_DIR.resolve() / "uploads"
+    if not uploads.is_dir():
+        return target
+    matches = [
+        p for p in uploads.iterdir()
+        if p.is_file() and (p.name == wanted or p.name.endswith("-" + wanted))
+    ]
+    if not matches:
+        # Also try the sidecar name directly (…pdf.txt requested loosely).
+        matches = [p for p in uploads.iterdir() if p.is_file() and p.name.endswith("-" + wanted + ".txt")]
+    if not matches:
+        return target
+    matches.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    newest = matches[0]
+    sidecar = newest.with_name(newest.name + ".txt")
+    if sidecar.is_file() and newest.suffix.lower() not in {".txt", ".md", ".csv", ".json"}:
+        return sidecar
+    return newest
+
+
 def _safe_eval_math(expr: str) -> str:
     def _eval(node: ast.AST) -> float:
         if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
@@ -632,9 +666,12 @@ class ToolRegistry:
                 return json.dumps({"files": entries}, ensure_ascii=False)
 
             if name == "read_file":
-                target = resolve_workspace_path(str(arguments.get("path", "")))
+                target = resolve_readable_file(str(arguments.get("path", "")))
                 if not target.is_file():
-                    return json.dumps({"error": "الملف غير موجود."}, ensure_ascii=False)
+                    return json.dumps(
+                        {"error": "الملف غير موجود. لو قصدك ملف مرفق في المحادثة، نصه موجود في سياق المحادثة نفسه — جاوب منه مباشرة."},
+                        ensure_ascii=False,
+                    )
                 content = target.read_text(encoding="utf-8", errors="replace")
                 return json.dumps({"path": str(target.relative_to(WORKSPACE_DIR.resolve())), "content": content[:12_000]}, ensure_ascii=False)
 

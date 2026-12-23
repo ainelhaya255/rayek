@@ -230,7 +230,10 @@ class TelegramBotService:
             transcript = await asyncio.to_thread(transcribe_audio_sync, name, raw, self._groq_key(), mime)
             stored.with_name(stored.name + ".txt").write_text(transcript[:60000], encoding="utf-8")
             ask = caption or "لخّصلي التسجيل الصوتي ده وقولي أهم ما فيه"
-            return f"{ask}\n\n[تفريغ التسجيل الصوتي المرفق: {name}]\n{transcript[:12000]}"
+            return (
+                f"{ask}\n\n[تفريغ التسجيل الصوتي المرفق: {name} | محفوظ: uploads/{stored.name}]\n"
+                f"{transcript[:12000]}"
+            )
         if att["kind"] == "photo" or ext in IMAGE_EXTS or mime.startswith("image/"):
             stored = save_attachment(name, raw)
             ask = caption or "وصفلي الصورة المرفقة دي"
@@ -242,7 +245,10 @@ class TelegramBotService:
         stored = save_attachment(name, raw, text)
         ask = caption or "لخّص الملف المرفق وقولي أهم ما فيه"
         if text.strip():
-            return f"{ask}\n\n[ملف مرفق: {name}]\n{text[:12000]}"
+            return (
+                f"{ask}\n\n[ملف مرفق: {name} | محفوظ: uploads/{stored.name} | "
+                f"نصه المستخرج: uploads/{stored.name}.txt]\n{text[:12000]}"
+            )
         if ext in TEXT_EXTS:
             return (
                 f"{ask}\n\n[ملف مرفق: {name} محفوظ في uploads/{stored.name} — "

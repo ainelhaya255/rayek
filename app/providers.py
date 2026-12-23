@@ -179,7 +179,9 @@ _FALLBACK_MODEL_PREFERENCE = [
     "gemini-2.0-flash-lite",
     "gemini-flash-latest",
 ]
-_NON_CHAT_MARKERS = ("whisper", "tts", "orpheus", "guard", "embed", "compound", "prompt-guard", "safeguard", "rerank", "vision-only", "gemma", "image", "audio", "live", "veo", "imagen", "aqa")
+# allam: Arabic chat model but writes tool calls as text markup — never a
+# fallback for this tool-using agent.
+_NON_CHAT_MARKERS = ("whisper", "tts", "orpheus", "guard", "embed", "compound", "prompt-guard", "safeguard", "rerank", "vision-only", "gemma", "image", "audio", "live", "veo", "imagen", "aqa", "allam")
 
 
 def _is_model_not_found(exc: Exception) -> bool:
@@ -250,7 +252,11 @@ class LLMClient:
                     if not (_is_model_not_found(exc2) or _is_transient(exc2)):
                         raise
             # Switch to the next preferred model this account actually has
-            # (flash before anything else; Gemma excluded), save, retry.
+            # (flash before anything else; Gemma excluded). Persist the
+            # switch only when the configured model is gone for good — a
+            # transient 429/503 must not permanently demote the agent to
+            # whatever weak fallback answered once.
+            model_gone = _is_model_not_found(last_exc)
             available = await asyncio.to_thread(_list_models_sync, provider, base_url, api_key)
             tried = {model}
             for _ in range(2):
@@ -260,7 +266,7 @@ class LLMClient:
                 tried.add(fallback)
                 try:
                     resp = await _call(provider, base_url, fallback, api_key)
-                    if provider == cfg["provider"]:
+                    if provider == cfg["provider"] and model_gone:
                         self.settings.update({"model": fallback})
                     resp["_rayek_fallback"] = f"الموديل {model} كان مضغوط/غير متاح، كمّلت تلقائيًا بـ {fallback}."
                     return resp
